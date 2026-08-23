@@ -1,0 +1,21 @@
+<idea-plugin>
+    <id>com.github.redebug</id>
+    <name>ReDebug: Spring Request Recorder</name>
+    <vendor email="support@redebug.local">ReDebug</vendor>
+
+    <description><![CDATA[
+      Records one Spring MVC request together with its Java method trace and replays the HTTP request.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.java</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <projectService serviceImplementation="com.github.redebug.plugin.RecorderSettings"/>
+        <toolWindow id="ReDebug"
+                    anchor="right"
+                    factoryClass="com.github.redebug.plugin.ReDebugToolWindowFactory"/>
+        <java.programPatcher implementation="com.github.redebug.plugin.ReDebugProgramPatcher"/>
+        <runConfigurationExtension implementation="com.github.redebug.plugin.ReDebugRunConfigurationExtension"/>
+    </extensions>
+</idea-plugin>

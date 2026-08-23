@@ -1,0 +1,361 @@
+<idea-plugin package="com.intellij.spring.boot">
+  <id>com.intellij.spring.boot</id>
+  <version>233.15619.7</version>
+  <idea-version since-build="233.15619" until-build="233.*"/>
+  <name>Spring Boot</name>
+
+  <description><![CDATA[
+    <p>Adds navigation, auto-completion and inspections specific to the <a href="https://spring.io/projects/spring-boot">Spring Boot</a>.</p>
+    <p>Features:</p>
+    <ul>
+      <li>Coding assistance: code completion, inspections, line markers in Java code.</li>
+      <li>Autocompletion for YAML/Properties configuration files.</li>
+      <li>Dedicated run configuration.</li>
+    </ul>
+  ]]></description>
+
+  <category>JVM Frameworks</category>
+  <vendor>JetBrains</vendor>
+
+  <resource-bundle>messages.SpringBootApiBundle</resource-bundle>
+
+  <dependencies>
+    <plugin id="com.intellij.spring"/>
+    <plugin id="com.intellij.spring.boot.initializr"/>
+    <plugin id="com.intellij.microservices.jvm"/>
+    <plugin id="com.intellij.modules.ultimate"/>
+  </dependencies>
+
+  <content>
+    <module name="intellij.spring.boot.core/el"/>
+    <module name="intellij.spring.boot.mvc"/>
+    <module name="intellij.spring.boot.configYaml"/>
+    <module name="intellij.spring.boot.properties.datasource"/>
+    <module name="intellij.spring.boot.yaml.datasource"/>
+    <module name="intellij.spring.boot.run"/>
+    <module name="intellij.spring.boot.run.diagram"/>
+    <module name="intellij.spring.boot.core/intelliLang"/>
+    <module name="intellij.spring.boot.core/gradle"/>
+    <module name="intellij.spring.boot.core/gradle.kts"/>
+    <module name="intellij.spring.boot.core/maven"/>
+    <module name="intellij.spring.boot.jpa"/>
+  </content>
+
+  <extensionPoints>
+    <extensionPoint name="modelConfigFileContributor"
+                    dynamic="true"
+                    interface="com.intellij.spring.boot.model.SpringBootModelConfigFileContributor"/>
+    <extensionPoint name="modelConfigFileNameContributor"
+                    dynamic="true"
+                    interface="com.intellij.spring.boot.model.SpringBootModelConfigFileNameContributor"/>
+    <extensionPoint name="modelConditionalContributor"
+                    dynamic="true"
+                    beanClass="com.intellij.spring.boot.model.autoconfigure.conditions.ConditionalContributorEP">
+      <with attribute="implementation" implements="com.intellij.spring.boot.model.autoconfigure.conditions.ConditionalContributor"/>
+    </extensionPoint>
+
+    <extensionPoint name="replacementTokenResolver"
+                    dynamic="true"
+                    interface="com.intellij.spring.boot.application.config.SpringBootReplacementTokenResolver"/>
+
+    <extensionPoint name="modelExtender"
+                    dynamic="true"
+                    interface="com.intellij.spring.boot.model.SpringBootModelExtender"/>
+
+    <extensionPoint name="customHintReferenceProvider"
+                    dynamic="true"
+                    interface="com.intellij.spring.boot.application.config.hints.SpringBootCustomHintReferenceProvider"/>
+
+    <extensionPoint name="configFileDetector"
+                    dynamic="true"
+                    interface="com.intellij.spring.boot.model.SpringBootConfigFileDetector"/>
+  </extensionPoints>
+
+  <extensions defaultExtensionNs="com.intellij">
+
+    <statistics.projectUsagesCollector implementation="com.intellij.spring.boot.SpringBootFeatureUsagesCollector"/>
+
+    <library.presentationProvider implementation="com.intellij.spring.boot.library.SpringBootLibraryPresentationProvider"/>
+
+    <spring.configSearcherScopeModifier implementation="com.intellij.spring.boot.facet.SpringBootAutoConfigureConfigSearcherScopeModifier"/>
+    <spring.fileSetEditorCustomization implementation="com.intellij.spring.boot.facet.SpringBootFileSetEditorCustomization"/>
+    <pathMacroFilter
+      implementation="com.intellij.spring.boot.facet.SpringBootFileSetEditorCustomization$SpringBootCustomConfigFilesSettingPathMacroFilter"/>
+
+    <iconProvider implementation="com.intellij.spring.boot.SpringBootIconProvider"/>
+    <iconDescriptionBundle resourceBundle="messages.SpringBootApiBundle"/>
+
+    <psi.referenceContributor language="UAST" implementation="com.intellij.spring.boot.SpringBootUastReferenceContributor"/>
+
+    <applicationService serviceInterface="com.intellij.spring.boot.application.SpringBootApplicationService"
+                        serviceImplementation="com.intellij.spring.boot.application.SpringBootApplicationServiceImpl"/>
+    <applicationService serviceInterface="com.intellij.spring.boot.SpringBootIconService"
+                        serviceImplementation="com.intellij.spring.boot.SpringBootIconServiceImpl"/>
+
+    <!-- settings -->
+    <projectService
+      serviceInterface="com.intellij.spring.boot.options.SpringBootSettings"
+      serviceImplementation="com.intellij.spring.boot.options.SpringBootSettingsImpl"/>
+
+    <!-- config files -->
+    <vetoRenameCondition
+      implementation="com.intellij.spring.boot.application.metadata.ConfigKeyPsiRenameVetoCondition"/>
+    <automaticRenamerFactory
+      implementation="com.intellij.spring.boot.application.config.SpringBootProfileConfigFileAutomaticRenamerFactory"/>
+    <methodReferencesSearch
+      implementation="com.intellij.spring.boot.application.config.SpringBootConfigurationPropertyReferenceSearcher"/>
+
+    <usageTypeProvider implementation="com.intellij.spring.boot.application.config.SpringBootConfigFileUsageTypeProvider"/>
+
+    <applicationService
+      serviceInterface="com.intellij.spring.boot.application.config.SpringBootHintReferencesProvider"
+      serviceImplementation="com.intellij.spring.boot.application.config.hints.SpringBootHintReferencesProviderImpl"/>
+
+    <applicationService
+      serviceInterface="com.intellij.spring.boot.application.metadata.SpringBootApplicationMetaConfigKeyManager"
+      serviceImplementation="com.intellij.spring.boot.application.metadata.SpringBootApplicationMetaConfigKeyManagerImpl"/>
+    <compiler.task execute="AFTER" implementation="com.intellij.spring.boot.application.metadata.SpringBootMetadataCompilerAfterTask"/>
+
+    <applicationService serviceInterface="com.intellij.spring.boot.model.SpringBootConfigurationFileService"
+                        serviceImplementation="com.intellij.spring.boot.model.SpringBootConfigurationFileServiceImpl"/>
+
+    <referencesSearch implementation="com.intellij.spring.boot.application.metadata.SpringBootConfigKeyReferenceSearcher"/>
+
+    <!-- application.properties -->
+    <spring.inspectionsRegistryContributor
+      implementation="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesInspectionsRegistryContributor"/>
+    <spring.boot.modelConfigFileContributor
+      implementation="com.intellij.spring.boot.application.properties.SpringBootModelApplicationPropertiesConfigFileContributor"
+      order="first"/>
+
+    <annotator language="Properties"
+               implementationClass="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesAnnotator"/>
+    <multiHostInjector implementation="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesValueRegexInjector"/>
+    <vetoRenameCondition
+      implementation="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesRenameVetoCondition"/>
+    <properties.implicitPropertyUsageProvider
+      implementation="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesImplicitPropertyUsageProvider"/>
+    <properties.alphaUnsortedInspectionSuppressor
+      implementation="com.intellij.spring.boot.application.properties.SpringBootAlphaUnsortedPropertiesFileInspectionSuppressor"/>
+    <properties.duplicatePropertyKeyAnnotationSuppressor
+      implementation="com.intellij.spring.boot.application.properties.SpringBootDuplicatePropertyKeyAnnotationSuppressor"/>
+    <daemon.changeLocalityDetector
+      implementation="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertyChangeLocalityDetector"/>
+    <psi.referenceContributor language="Properties"
+                              implementation="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesReferenceContributor"/>
+    <psi.referenceContributor language="UAST"
+                              implementation="com.intellij.spring.boot.application.properties.SpringBootDynamicPropertyReferenceContributor"/>
+    <completion.contributor
+      language="Properties"
+      order="first"
+      implementationClass="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesSmartClassReferenceCompletionContributor"/>
+    <completion.contributor
+      language="Properties"
+      order="first"
+      implementationClass="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesReplacementTokenCompletionContributor"/>
+    <lookup.actionProvider
+      implementation="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesReplacementTokenCompletionContributor"/>
+    <renameHandler
+      implementation="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesConfigKeyPathBeanPropertyRenameHandler"/>
+
+    <lang.documentationProvider language="Properties"
+                                order="first"
+                                implementationClass="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesDocumentationProvider"/>
+    <spellchecker.support language="Properties" order="before propertiesSpellcheckingStrategy"
+                          implementationClass="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesSpellcheckingStrategy"/>
+    <localInspection
+      language="Properties"
+      bundle="messages.SpringBootApiBundle"
+      key="spring.boot.application.properties.inspection.key"
+      groupPath="Spring"
+      groupKey="spring.boot.name"
+      enabledByDefault="true" level="WARNING"
+      implementationClass="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesInspection"/>
+
+    <spring.placeholderReferenceResolver
+      implementation="com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesPlaceholderReferenceResolver"/>
+
+    <intentionAction>
+      <language>Properties</language>
+      <className>com.intellij.spring.boot.application.properties.SpringBootApplicationPropertiesDefineLocalMetaConfigKeyIntention</className>
+      <categoryKey>spring.boot.intention.category</categoryKey>
+    </intentionAction>
+
+    <projectService
+      serviceInterface="com.intellij.spring.boot.model.SpringBootPropertiesFileUtil"
+      serviceImplementation="com.intellij.spring.boot.application.properties.SpringBootPropertiesFileUtilImpl"
+    />
+    
+    <!-- additional.json -->
+    <psi.treeChangeListener implementation="com.intellij.spring.boot.application.metadata.SpringBootMetadataPsiTreeChangeListener"/>
+    <vfs.asyncListener implementation="com.intellij.spring.boot.application.metadata.SpringBootMetadataAsyncFileListener"/>
+    <projectService
+      serviceInterface="com.intellij.spring.boot.application.metadata.SpringBootMetadataEditorNotificationsService"
+      serviceImplementation="com.intellij.spring.boot.application.metadata.SpringBootMetadataEditorNotificationsServiceImpl"
+      testServiceImplementation="com.intellij.spring.boot.application.metadata.TestSpringBootMetadataEditorNotificationsService"/>
+    <json.jsonWidgetSuppressor
+      implementation="com.intellij.spring.boot.application.metadata.additional.SpringBootAdditionalConfigJsonWidgetSuppressor"/>
+
+    <psi.referenceContributor language="JSON"
+                              implementation="com.intellij.spring.boot.application.metadata.additional.SpringBootAdditionalConfigReferenceContributor"/>
+    <annotator language="JSON"
+               implementationClass="com.intellij.spring.boot.application.metadata.additional.SpringBootAdditionalConfigAnnotator"/>
+    <spellchecker.support language="JSON"
+                          order="first"
+                          implementationClass="com.intellij.spring.boot.application.metadata.additional.SpringBootAdditionalSpellcheckingStrategy"/>
+    <localInspection
+      language="JSON"
+      bundle="messages.SpringBootApiBundle"
+      key="spring.boot.additional.config.metadata.inspection.key"
+      groupPath="Spring"
+      groupKey="spring.boot.name"
+      enabledByDefault="true" level="ERROR"
+      implementationClass="com.intellij.spring.boot.application.metadata.additional.SpringBootAdditionalConfigInspection"/>
+    <spring.inspectionsRegistryContributor
+      implementation="com.intellij.spring.boot.application.metadata.additional.SpringBootAdditionalConfigInspectionsRegistryContributor"/>
+    <spring.inspectionsRegistryAdditionalFilesContributor
+      implementation="com.intellij.spring.boot.application.metadata.additional.SpringBootAdditionalConfigInspectionsRegistryContributor$Contributor"/>
+
+    <gotoRelatedProvider
+      implementation="com.intellij.spring.boot.application.metadata.additional.SpringBootAdditionalConfigGotoRelatedProvider"/>
+
+
+    <!-- model -->
+    <spring.autodetected.filesets implementation="com.intellij.spring.boot.model.SpringBootAutodetectedFilesetsSearcher"/>
+    <spring.autodetected.models implementation="com.intellij.spring.boot.model.SpringBootAutodetectedModelsSearcher"/>
+
+    <spring.customModuleComponentsDiscoverer
+      implementation="com.intellij.spring.boot.model.SpringBootImplicitBeansProvider"/>
+
+    <spring.inspectionsRegistryAdditionalFilesContributor
+      implementation="com.intellij.spring.boot.model.SpringBootConfigFileAdditionalFilesContributor"/>
+
+    <semContributor implementation="com.intellij.spring.boot.model.autoconfigure.jam.SpringBootAutoconfigureSemContributor"/>
+
+    <applicationService serviceInterface="com.intellij.spring.boot.model.autoconfigure.SpringBootAutoConfigClassFilterService"
+                        serviceImplementation="com.intellij.spring.boot.model.autoconfigure.SpringBootAutoConfigClassFilterServiceImpl"/>
+    <fileBasedIndex implementation="com.intellij.spring.boot.model.autoconfigure.AutoConfigureMetadataIndex"/>
+
+    <spring.localAnnotationModelDependentModelsProvider
+      implementation="com.intellij.spring.boot.model.autoconfigure.EnableAutoConfigDependentModelsProvider"/>
+    <spring.customLocalComponentsDiscoverer
+      implementation="com.intellij.spring.boot.model.properties.ConfigurationPropertiesDiscoverer"/>
+    <spring.localAnnotationModelDependentModelsProvider
+      implementation="com.intellij.spring.boot.model.autoconfigure.actuator.ManagementContextConfigurationDependentModelsProvider"/>
+    <spring.localAnnotationModelDependentModelsProvider
+      implementation="com.intellij.spring.boot.model.autoconfigure.EnableCachingModelProvider"/>
+    <spring.localAnnotationModelDependentModelsProvider
+      implementation="com.intellij.spring.boot.model.autoconfigure.ImportAutoConfigDependentModelsProvider"/>
+
+    <spring.boot.modelConfigFileNameContributor
+      implementation="com.intellij.spring.boot.model.SpringBootApplicationConfigFileNameContributor"
+      id="application"/>
+    <spring.localModelProducer implementation="com.intellij.spring.boot.model.SpringBootApplicationLocalModel$SpringBootApplicationLocalModelProducer"/>
+
+    <spring.conditionalEvaluatorProvider implementation="com.intellij.spring.boot.model.autoconfigure.SpringBootConditionalEvaluatorProvider"/>
+
+    <!--suppress PluginXmlCapitalization -->
+    <localInspection
+      language="UAST"
+      bundle="messages.SpringBootApiBundle"
+      key="spring.boot.application.setup.inspection.key"
+      groupPath="Spring"
+      groupKey="spring.boot.name"
+      enabledByDefault="true" level="ERROR"
+      implementationClass="com.intellij.spring.boot.model.SpringBootApplicationSetupInspection"/>
+
+    <!--suppress PluginXmlCapitalization -->
+    <localInspection
+      language="UAST"
+      bundle="messages.SpringBootApiBundle"
+      key="spring.boot.reactor.inspection.key"
+      groupPath="Spring"
+      groupKey="spring.boot.name"
+      enabledByDefault="true" level="WARNING"
+      implementationClass="com.intellij.spring.boot.reactor.SpringBootReactorHooksOnDebugInspection"/>
+
+    <!-- Auto configuration -->
+    <fileType name="Spring Boot Imports"
+              fieldName="INSTANCE"
+              implementationClass="com.intellij.spring.boot.spi.SpringBootImportsFileType"/>
+
+    <fileBasedIndex implementation="com.intellij.spring.boot.spi.SpringBootImportsFileIndex"/>
+    <moduleService serviceInterface="com.intellij.spring.boot.spi.SpringBootImportsManager"
+                   serviceImplementation="com.intellij.spring.boot.spi.SpringBootImportsManagerImpl"/>
+    <completion.contributor language="SPI" implementationClass="com.intellij.spring.boot.spi.SpringBootImportsCompletionContributor"/>
+    <codeInsight.lineMarkerProvider language="UAST" order="last"
+                                    implementationClass="com.intellij.spring.boot.spi.SpringBootImportsRegistrationLineMarkerProvider"/>
+    <psi.referenceContributor
+      language="SPI"
+      implementation="com.intellij.spring.boot.spi.SpringBootImportsReferenceContributor"/>
+    <referencesSearch implementation="com.intellij.spring.boot.spi.SpringBootImportsReferencesSearcher"/>
+
+    <!-- SB conditions -->
+    <spring.boot.modelConditionalContributor
+      condition="org.springframework.boot.autoconfigure.mail.MailSenderAutoConfiguration.MailSenderCondition"
+      implementation="com.intellij.spring.boot.model.autoconfigure.conditions.MailSenderCondition"/>
+    <spring.boot.modelConditionalContributor
+      condition="org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration.HibernateEntityManagerCondition"
+      implementation="com.intellij.spring.boot.model.autoconfigure.conditions.HibernateEntityManagerCondition"/>
+    <spring.boot.modelConditionalContributor
+      condition="org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration.EmbeddedDatabaseCondition"
+      implementation="com.intellij.spring.boot.model.autoconfigure.conditions.EmbeddedDatabaseCondition"/>
+    <spring.boot.modelConditionalContributor
+      condition="org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration.PooledDataSourceCondition"
+      implementation="com.intellij.spring.boot.model.autoconfigure.conditions.PooledDataSourceCondition"/>
+
+    <!-- Testing -->
+    <implicitUsageProvider order="last" implementation="com.intellij.spring.boot.model.testing.SpringBootTestingImplicitUsageProvider"/>
+
+    <spring.testingImplicitContextsProvider
+      implementation="com.intellij.spring.boot.model.testing.jam.custom.providers.SpringBootstrapImplicitBeansProvider"/>
+    <spring.testingImplicitContextsProvider
+      implementation="com.intellij.spring.boot.model.testing.jam.custom.providers.SpringAutoConfiguredImplicitContextsProvider"/>
+    <spring.testingImplicitContextsProvider
+      implementation="com.intellij.spring.boot.model.testing.jam.custom.providers.SpringBootMockBeansProvider"/>
+
+    <!-- config properties -->
+    <implicitUsageProvider implementation="com.intellij.spring.boot.model.properties.ConfigurationPropertiesImplicitUsageProvider"/>
+    <codeInsight.lineMarkerProvider language="JAVA"
+                                    implementationClass="com.intellij.spring.boot.model.properties.ConfigurationPropertyRelatedItemLineMarkerProvider"/>
+
+    <spring.testingAnnotationsProvider implementation="com.intellij.spring.boot.model.testing.SpringBootstrapWithAnnotationsProvider"/>
+    <localInspection
+      language="UAST"
+      bundle="messages.SpringBootApiBundle"
+      key="spring.boot.config.properties.inspection.key"
+      groupPath="Spring"
+      groupKey="spring.boot.name"
+      enabledByDefault="true" level="ERROR"
+      implementationClass="com.intellij.spring.boot.model.properties.ConfigurationPropertiesInspection"/>
+
+    <!-- banner -->
+    <completion.contributor
+      order="first"
+      language="TEXT"
+      implementationClass="com.intellij.spring.boot.banner.SpringBootBannerCompletionContributor"/>
+    <psi.referenceContributor language="TEXT" implementation="com.intellij.spring.boot.banner.SpringBootBannerReferenceContributor"/>
+    <annotator language="TEXT" implementationClass="com.intellij.spring.boot.banner.SpringBootBannerAnnotator"/>
+
+    <codeInsight.externalLibraryResolver implementation="com.intellij.spring.boot.library.SpringBootStartersExternalLibraryResolver"/>
+
+    <notificationGroup id="Spring Boot Application Endpoints" displayType="NONE" bundle="messages.SpringBootRunBundle" key="notification.group.endpoints"/>
+
+    <dependencySupport kind="java" coordinate="org.springframework.boot:spring-boot" displayName="Spring Boot"/>
+
+    <registryKey defaultValue="true" description="Enables autodetected Spring contexts in Spring Boot Starter projects." key="spring.boot.starter.autodetected.fileset"/>
+
+    <spring.boot.configFileDetector implementation="com.intellij.spring.boot.testing.SpringTestingConfigFileDetector"/>
+    <iconMapper mappingFile="SpringBootIconMappings.json" />
+  </extensions>
+
+  <actions>
+    <action id="SpringBootDiagnosticsAction"
+            icon="com.intellij.spring.boot.SpringBootApiIcons.SpringBoot"
+            class="com.intellij.spring.boot.SpringBootDiagnosticsAction"
+            internal="true"
+            text="Spring Boot Diagnostics">
+      <add-to-group group-id="Internal.Spring"/>
+    </action>
+  </actions>
+</idea-plugin>

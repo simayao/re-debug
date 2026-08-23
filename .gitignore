@@ -1,0 +1,7 @@
+.gradle/
+.idea/
+build/
+**/build/
+*.iml
+.DS_Store
+redebug-recordings/

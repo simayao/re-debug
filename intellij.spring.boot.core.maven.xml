@@ -1,0 +1,20 @@
+<idea-plugin package="com.intellij.spring.boot.run.maven">
+  <dependencies>
+    <module name="intellij.spring.boot.run"/>
+    <plugin id="org.jetbrains.idea.maven"/>
+  </dependencies>
+
+  <extensions defaultExtensionNs="org.jetbrains.idea.maven">
+    <importer implementation="com.intellij.spring.boot.run.maven.SpringInitializrMavenImporter"/>
+    <importing.afterImportConfigurator implementation="com.intellij.spring.boot.run.maven.SpringInitializrMavenImporter"/>
+  </extensions>
+  <extensions defaultExtensionNs="com.intellij.spring.boot">
+    <replacementTokenResolver
+      implementation="com.intellij.spring.boot.run.maven.SpringBootMavenReplacementTokenResolver"/>
+    <run.starterManager implementation="com.intellij.spring.boot.run.maven.SpringBootMavenStarterManager"/>
+  </extensions>
+  <extensions defaultExtensionNs="com.intellij">
+    <codeInsight.inlayProvider implementationClass="com.intellij.spring.boot.run.maven.SpringBootStartersMavenInlayHintsProvider"
+                               language="XML"/>
+  </extensions>
+</idea-plugin>

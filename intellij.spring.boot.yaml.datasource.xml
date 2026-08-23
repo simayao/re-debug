@@ -1,0 +1,18 @@
+<idea-plugin package="com.intellij.spring.boot.yaml.datasource">
+  <dependencies>
+    <module name="intellij.spring.boot.properties.datasource"/>
+    <module name="intellij.microservices.jvm/yamlconfig"/>
+  </dependencies>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <codeInsight.lineMarkerProvider language="yaml"
+                                    implementationClass="com.intellij.spring.boot.yaml.datasource.SpringBootYamlDatasourceConfigLineMarkers"/>
+    <intentionAction>
+      <language>yaml</language>
+      <className>com.intellij.spring.boot.yaml.datasource.action.AddOrOpenSpringBootDatasourceFromYamlPropertiesFile</className>
+      <bundleName>messages.SpringBootApiBundle</bundleName>
+      <categoryKey>spring.boot.intention.category</categoryKey>
+    </intentionAction>
+    <database.dataSourceDetector implementation="com.intellij.spring.boot.yaml.datasource.detector.SpringBootYamlPropertiesDataSourceDetector"/>
+  </extensions>
+</idea-plugin>

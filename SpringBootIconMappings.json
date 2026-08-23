@@ -1,0 +1,11 @@
+{
+  "icons": {
+    "expui": {
+      "gutter": {
+        "springBoot@14x14.svg": "icons/gutter/springBoot.svg"
+      },
+      "springBoot.svg": "icons/SpringBoot.svg",
+      "springBootOverlay.svg": "icons/SpringBoot_Overlay.svg"
+    }
+  }
+}

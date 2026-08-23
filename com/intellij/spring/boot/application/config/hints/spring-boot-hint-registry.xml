@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<spring-boot-hint-registry>
+
+  <key id="banner.location" provider="resource"/>
+
+  <key id="spring.autoconfigure.exclude" provider="springSpiClasses"
+       value="org.springframework.boot.autoconfigure.EnableAutoConfiguration;org.springframework.boot.autoconfigure.AutoConfiguration"
+       override="true"/>
+
+  <key id="endpoints.cors.allowed-methods" provider="enumValues" value="GET, POST, HEAD, OPTIONS, PUT, PATCH, DELETE, TRACE, *"/>
+
+  <key id="flyway.init-version" provider="enumValues" value="EMPTY, LATEST"/>
+  <key id="flyway.target" provider="enumValues" value="EMPTY, LATEST"/>
+
+  <key id="management.health.status.order" provider="enumValues" allowOtherValues="true" value="UNKNOWN, UP, DOWN, OUT_OF_SERVICE"/>
+  <key id="management.security.sessions" provider="enumValues" value="ALWAYS, NEVER, IF_REQUIRED, STATELESS"/>
+
+  <key id="multipart.max-file-size" provider="regex" value="-?\d+((k|K|m|M)(b|B))?"/>
+  <key id="multipart.max-request-size" provider="regex" value="-?\d+((k|K|m|M)(b|B))?"/>
+  <!-- IJ additional, 1.4 -->
+  <key id="spring.http.multipart.max-file-size" override="true"
+       provider="regex" value="-?\d+((k|K|m|M)(b|B))?"/>
+  <key id="spring.http.multipart.max-request-size" override="true"
+       provider="regex" value="-?\d+((k|K|m|M)(b|B))?"/>
+
+  <key id="liquibase.change-log" provider="resource"/>
+
+  <key id="logging.config" provider="resource"/>
+  <key id="logging.level" provider="static" value="TRACE, DEBUG, INFO, WARN, ERROR, FATAL, OFF" allowOtherValues="true"/>
+
+  <key id="server.ssl.client-auth" provider="enumValues" value="WANT, NEED"/>
+  <!-- IJ additional -->
+  <key id="server.compression.mime-types" provider="contentType" override="true"/>
+
+  <key id="shell.auth" provider="static" value="simple, spring, key, jaas"/>
+
+  <key id="security.basic.authorize-mode" provider="enumValues" value="ROLE, AUTHENTICATED, NONE"/>
+  <key id="security.headers.hsts" provider="enumValues" value="NONE, DOMAIN, ALL"/>
+  <key id="security.sessions" provider="enumValues" value="ALWAYS, NEVER, IF_REQUIRED, STATELESS"/>
+
+  <key id="spring.batch.schema" provider="resource"/>
+
+  <key id="spring.cache.type" provider="enumValues" value="GENERIC, EHCACHE, HAZELCAST, JCACHE, REDIS, GUAVA, SIMPLE, NONE"/>
+
+  <key id="spring.data.rest.base-path" provider="regex" value="/.*"/>
+
+  <key id="spring.datasource.driver-class-name" provider="class-reference" value="java.sql.Driver"/>
+  <key id="spring.datasource.data-source-class-name" provider="class-reference" value="javax.sql.DataSource"/>
+  <key id="spring.datasource.xa.data-source-class-name" provider="class-reference" value="javax.sql.DataSource"/>
+
+  <!-- IJ additional -->
+  <key id="spring.devtools.restart.exclude" override="true"
+       provider="pathPattern"/>
+
+  <key id="spring.git.properties" provider="resource"/>
+  <key id="spring.groovy.template.configuration.base-template-class" provider="class-reference" value="groovy.text.markup.BaseTemplate"/>
+  <key id="spring.hornetq.mode" provider="enumValues" value="NATIVE, EMBEDDED"/>
+  <key id="spring.http.gzip.methods" provider="enumValues" value="GET, POST, HEAD, OPTIONS, PUT, PATCH, DELETE, TRACE"/>
+
+  <!-- IJ additional -->
+  <key id="spring.jackson.date-format" override="true"
+       provider="class-reference" value="java.text.DateFormat" allowOtherValues="true"/>
+  <key id="spring.jackson.property-naming-strategy" provider="static"
+       value="CAMEL_CASE_TO_LOWER_CASE_WITH_UNDERSCORES, PASCAL_CASE_TO_CAMEL_CASE, LOWER_CASE"
+       allowOtherValues="true"/>
+  <key id="spring.jackson.serialization-inclusion" provider="enumValues" value="ALWAYS, NON_NULL, NON_DEFAULT, NON_EMPTY"/>
+
+  <key id="spring.jersey.type" provider="enumValues" value="SERVLET, FILTER"/>
+
+  <key id="spring.jpa.database" provider="enumValues"
+       value="DB2, DEFAULT, DERBY, H2, HSQL, INFORMIX, MYSQL, ORACLE, POSTGRESQL, SQL_SERVER, SYBASE"/>
+
+  <key id="spring.jpa.hibernate.ddl-auto" provider="static" value="none, validate, update, create, create-drop"/>
+  <key id="spring.jpa.hibernate.naming-strategy" provider="class-reference" value="org.hibernate.cfg.NamingStrategy"/>
+
+  <key id="spring.jmx.server" provider="spring-bean-reference" value="javax.management.MBeanServer"/>
+
+  <key id="server.jsp-servlet.class-name" provider="class-reference"/>
+
+  <key id="spring.jta.atomikos.datasource.xa-data-source-class-name" override="true" provider="class-reference" value="javax.sql.XADataSource"/>
+  <key id="spring.jta.atomikos.connectionfactory.xa-connection-factory-class-name" override="true" provider="class-reference"
+       value="javax.jms.XAConnectionFactory;jakarta.jms.XAConnectionFactory"/>
+  <key id="spring.jta.bitronix.datasource.class-name" override="true" provider="class-reference" value="javax.sql.XADataSource"/>
+  <key id="spring.jta.bitronix.connectionfactory.class-name" override="true" provider="class-reference"
+       value="javax.jms.XAConnectionFactory;jakarta.jms.XAConnectionFactory"/>
+
+  <key id="spring.metrics.export.excludes" provider="pathPattern"/>
+  <key id="spring.metrics.export.includes" provider="pathPattern"/>
+
+  <key id="spring.output.ansi.enabled" provider="enumValues" value="DETECT, ALWAYS, NEVER"/>
+  <key id="spring.profiles" provider="spring-profile-expression" override="true"/>
+  <key id="spring.profiles.active" provider="spring-profile-name"/>
+  <key id="spring.mvc.message-codes-resolver-format" provider="enumValues" value="PREFIX_ERROR_CODE, POSTFIX_ERROR_CODE"/>
+
+  <key id="spring.thymeleaf.mode" provider="enumValues" value="HTML5, XHTML, LEGACYHTML5, VALIDXHTML, VALIDXML, XML"/>
+
+  <key id="spring.config.import" provider="config" override="true"/>
+
+  <!--Spring Cloud Stream-->
+  <key id="spring.cloud.stream.default-binder" provider="springCloudStreamBinder" override="true" optional="true"/>
+  <key id="spring.cloud.stream.bindings" provider="springCloudStreamBinder" override="true" optional="true"/>
+
+  <key id="spring.jpa.properties" provider="jpaPropertiesKey" optional="true" keyHint="true"/>
+</spring-boot-hint-registry>

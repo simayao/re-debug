@@ -1,0 +1,56 @@
+plugins {
+    id 'java'
+    id 'org.jetbrains.intellij' version '1.17.1'
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    implementation 'com.google.code.gson:gson:2.11.0'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+intellij {
+    version = providers.gradleProperty('platformVersion').get()
+    type = 'IC'
+    plugins = ['com.intellij.java']
+    intellijRepository = 'https://www.jetbrains.com/intellij-repository'
+    updateSinceUntilBuild = false
+}
+
+patchPluginXml {
+    sinceBuild = '231'
+    untilBuild = ''
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('buildSearchableOptions') {
+    enabled = false
+}
+
+tasks.named('prepareSandbox') {
+    dependsOn project(':agent').tasks.named('fatAgentJar')
+    from(project(':agent').tasks.named('fatAgentJar')) {
+        into "${intellij.pluginName.get()}/lib"
+        rename { 'redebug-agent.jar' }
+    }
+}
+
+tasks.named('processResources') {
+    dependsOn project(':agent').tasks.named('fatAgentJar')
+    from(project(':agent').tasks.named('fatAgentJar')) {
+        rename { 'redebug-agent.jar' }
+    }
+}
+
+tasks.named('buildPlugin') {
+    dependsOn project(':agent').tasks.named('fatAgentJar')
+}

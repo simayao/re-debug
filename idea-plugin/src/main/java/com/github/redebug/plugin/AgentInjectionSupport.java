@@ -1,0 +1,96 @@
+package com.github.redebug.plugin;
+
+import com.intellij.execution.configurations.JavaParameters;
+import com.intellij.execution.configurations.RunConfigurationBase;
+import com.intellij.execution.configurations.RunProfile;
+import com.intellij.ide.plugins.IdeaPluginDescriptor;
+import com.intellij.ide.plugins.PluginManagerCore;
+import com.intellij.openapi.extensions.PluginId;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Base64;
+
+final class AgentInjectionSupport {
+    private static final PluginId PLUGIN_ID = PluginId.getId("com.github.redebug");
+    private static final String AGENT_PREFIX = "-javaagent:";
+    private static final String AGENT_RESOURCE = "/redebug-agent.jar";
+    private static volatile Path extractedAgent;
+
+    private AgentInjectionSupport() {}
+
+    static boolean inject(RunProfile configuration, JavaParameters javaParameters) {
+        if (!(configuration instanceof RunConfigurationBase<?>)) return false;
+        RunConfigurationBase<?> runConfiguration = (RunConfigurationBase<?>) configuration;
+        RecorderSettings recorderSettings = RecorderSettings.getInstance(runConfiguration.getProject());
+        RecorderSettings.Data settings = recorderSettings.data();
+        if (!settings.enabled || alreadyInjected(javaParameters)) return false;
+
+        Path agent = findAgent();
+        if (agent == null) {
+            System.err.println("[ReDebug] Packaged agent was not found; request recording is disabled.");
+            return false;
+        }
+
+        String options = "output64=" + encode(recorderSettings.outputDirectoryPath().toString())
+            + ";include64=" + encode(settings.includePackages)
+            + ";port=" + settings.controlPort
+            + ";token=" + settings.token
+            + ";stackMode=" + settings.stackMode
+            + ";maxBodyBytes=" + settings.maxBodyBytes
+            + ";maxEvents=" + settings.maxEvents;
+        String argument = AGENT_PREFIX + agent.toAbsolutePath() + "=" + options;
+        System.err.println("[ReDebug] Injecting agent for " + runConfiguration.getName() + ": " + argument);
+        javaParameters.getVMParametersList().add(argument);
+        return true;
+    }
+
+    private static boolean alreadyInjected(JavaParameters parameters) {
+        for (String value : parameters.getVMParametersList().getList()) {
+            if (value.startsWith(AGENT_PREFIX) && value.contains("redebug-agent")) return true;
+        }
+        return false;
+    }
+
+    private static Path findAgent() {
+        IdeaPluginDescriptor descriptor = PluginManagerCore.getPlugin(PLUGIN_ID);
+        if (descriptor != null) {
+            Path pluginPath = descriptor.getPluginPath();
+            Path parent = pluginPath.getParent();
+            Path[] candidates = new Path[] {
+                pluginPath.resolve("lib").resolve("redebug-agent.jar"),
+                pluginPath.resolve("redebug-agent.jar"),
+                parent == null ? null : parent.resolve("lib").resolve("redebug-agent.jar"),
+                parent == null ? null : parent.resolve("redebug-agent.jar")
+            };
+            for (Path candidate : candidates) {
+                if (candidate != null && Files.isRegularFile(candidate)) return candidate;
+            }
+        }
+        return extractBundledAgent();
+    }
+
+    private static synchronized Path extractBundledAgent() {
+        if (extractedAgent != null && Files.isRegularFile(extractedAgent)) return extractedAgent;
+        try (InputStream input = AgentInjectionSupport.class.getResourceAsStream(AGENT_RESOURCE)) {
+            if (input == null) return null;
+            Path tempFile = Files.createTempFile("redebug-agent-", ".jar");
+            Files.copy(input, tempFile, StandardCopyOption.REPLACE_EXISTING);
+            tempFile.toFile().deleteOnExit();
+            extractedAgent = tempFile;
+            return tempFile;
+        } catch (IOException exception) {
+            System.err.println("[ReDebug] Failed to extract bundled agent: " + exception.getMessage());
+            return null;
+        }
+    }
+
+    private static String encode(String value) {
+        return Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+}

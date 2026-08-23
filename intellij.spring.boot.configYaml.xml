@@ -1,0 +1,77 @@
+<idea-plugin package="com.intellij.spring.boot.application.yaml">
+
+  <dependencies>
+    <plugin id="org.jetbrains.plugins.yaml"/>
+    <module name="intellij.microservices.jvm/yamlconfig"/>
+  </dependencies>
+
+  <resource-bundle>messages.SpringBootApiBundle</resource-bundle>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <iconProvider implementation="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlIconProvider"/>
+
+    <spring.inspectionsRegistryContributor
+      implementation="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlInspectionsRegistryContributor"/>
+
+    <annotator language="yaml"
+               implementationClass="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlAnnotator"/>
+
+    <psi.referenceContributor
+        language="yaml"
+        implementation="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlReferenceContributor"/>
+    <!--SpringBootApplicationYamlKeyCompletionContributor must be before JavaClassReferenceCompletionContributor-->
+    <completion.contributor
+        language="yaml"
+        order="first, after springBootYamlSmartClassReference, after springBootYamlToken"
+        implementationClass="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlKeyCompletionContributor"/>
+    <completion.contributor
+        id="springBootYamlSmartClassReference"
+        language="yaml"
+        order="first"
+        implementationClass="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlSmartClassReferenceCompletionContributor"/>
+    <vetoRenameCondition
+        implementation="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlKeyRenameVetoCondition"/>
+    <completion.contributor
+        id="springBootYamlToken"
+        language="yaml"
+        order="first"
+        implementationClass="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlReplacementTokenCompletionContributor"/>
+    <lookup.actionProvider
+        implementation="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlReplacementTokenCompletionContributor"/>
+    <completion.contributor
+        language="yaml"
+        order="last, after springBootYamlToken, before javaClassName"
+        implementationClass="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlClassNameCompletionSuppressor"/>
+
+    <lang.documentationProvider
+        language="yaml"
+        order="first"
+        implementationClass="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlDocumentationProvider"/>
+
+    <localInspection
+        language="yaml"
+        bundle="messages.SpringBootApiBundle"
+        key="spring.boot.application.yaml.inspection.key"
+        groupPath="Spring"
+        groupKey="spring.boot.name"
+        enabledByDefault="true" level="WARNING"
+        implementationClass="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlInspection"/>
+
+
+    <spring.boot.modelConfigFileContributor
+        implementation="com.intellij.spring.boot.application.yaml.SpringBootModelApplicationYamlConfigFileContributor"/>
+
+    <json.jsonWidgetSuppressor implementation="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlJsonWidgetSuppressor"/>
+
+    <spring.placeholderReferenceResolver
+      implementation="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlPlaceholderReferenceResolver"/>
+
+    <intentionAction>
+      <language>yaml</language>
+      <className>com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlDefineLocalMetaConfigKeyIntention</className>
+      <categoryKey>spring.boot.intention.category</categoryKey>
+    </intentionAction>
+
+    <useScopeEnlarger implementation="com.intellij.spring.boot.application.yaml.SpringBootApplicationYamlScopeEnlarger"/>
+  </extensions>
+</idea-plugin>
