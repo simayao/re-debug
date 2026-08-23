@@ -99,6 +99,31 @@ final class RecorderTest {
         assertFalse(interactions.contains(statement.getClass().getName() + "@"));
     }
 
+    @Test
+    void keepsAsyncChildLinkedAndPersistsAfterItCompletes() throws Exception {
+        Recorder.initialize(AgentConfig.parse("output64=" + encode(temporaryDirectory.toString())));
+        assertTrue(Recorder.armNext());
+        Recorder.RequestScope request = Recorder.begin(RequestCapture.wrap(new FakeRequest(), 1024));
+        Recorder.MethodScope parent = Recorder.methodEnter("com.acme.Controller", "handle", "()V");
+        Runnable deferred = AsyncContext.wrap(new Runnable() {
+            @Override public void run() {
+                Recorder.MethodScope child = Recorder.methodEnter("com.acme.Worker", "run", "()V");
+                Recorder.methodExit(child, null);
+            }
+        });
+        Recorder.methodExit(parent, null);
+        Recorder.finish(request, new FakeResponse(), null);
+        try (java.util.stream.Stream<Path> paths = Files.list(temporaryDirectory)) {
+            assertFalse(paths.anyMatch(Files::isDirectory));
+        }
+
+        deferred.run();
+
+        String calls = readText(onlyRecording().resolve("calls.jsonl"));
+        assertTrue(calls.contains("\"className\":\"com.acme.Worker\""));
+        assertTrue(calls.contains("\"parentCallId\":1"));
+    }
+
     private Path onlyRecording() throws IOException {
         try (java.util.stream.Stream<Path> paths = Files.list(temporaryDirectory)) {
             return paths.filter(Files::isDirectory)

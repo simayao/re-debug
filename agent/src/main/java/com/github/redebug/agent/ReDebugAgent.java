@@ -69,6 +69,22 @@ public final class ReDebugAgent {
                         .visit(MemberSubstitution.relaxed()
                             .method(named("execute").and(takesArguments(Runnable.class)))
                             .replaceWith(asyncExecuteMethod())
+                            .on(isMethod()))
+                        .visit(MemberSubstitution.relaxed()
+                            .method(named("runAsync").and(isStatic()).and(takesArguments(Runnable.class)))
+                            .replaceWith(asyncMethod("runAsync", Runnable.class))
+                            .on(isMethod()))
+                        .visit(MemberSubstitution.relaxed()
+                            .method(named("runAsync").and(isStatic()).and(takesArguments(Runnable.class, java.util.concurrent.Executor.class)))
+                            .replaceWith(asyncMethod("runAsync", Runnable.class, java.util.concurrent.Executor.class))
+                            .on(isMethod()))
+                        .visit(MemberSubstitution.relaxed()
+                            .method(named("supplyAsync").and(isStatic()).and(takesArguments(java.util.function.Supplier.class)))
+                            .replaceWith(asyncMethod("supplyAsync", java.util.function.Supplier.class))
+                            .on(isMethod()))
+                        .visit(MemberSubstitution.relaxed()
+                            .method(named("supplyAsync").and(isStatic()).and(takesArguments(java.util.function.Supplier.class, java.util.concurrent.Executor.class)))
+                            .replaceWith(asyncMethod("supplyAsync", java.util.function.Supplier.class, java.util.concurrent.Executor.class))
                             .on(isMethod()));
                 }
             }) 
@@ -138,6 +154,11 @@ public final class ReDebugAgent {
         } catch (NoSuchMethodException exception) {
             throw new IllegalStateException(exception);
         }
+    }
+
+    private static java.lang.reflect.Method asyncMethod(String name, Class<?>... parameters) {
+        try { return AsyncContext.class.getMethod(name, parameters); }
+        catch (NoSuchMethodException exception) { throw new IllegalStateException(exception); }
     }
 
     private static final class ApplicationTypeMatcher implements net.bytebuddy.matcher.ElementMatcher<TypeDescription> {

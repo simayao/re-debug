@@ -4,6 +4,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 /** Context propagation adapters used by instrumented application call sites. */
 public final class AsyncContext {
@@ -37,6 +39,32 @@ public final class AsyncContext {
             @Override public T call() throws Exception {
                 Recorder.AsyncScope scope = Recorder.resumeAsync(token);
                 try { return task.call(); } finally { Recorder.closeAsync(scope); }
+            }
+        };
+    }
+
+    public static CompletableFuture<Void> runAsync(Runnable task) {
+        return CompletableFuture.runAsync(wrap(task));
+    }
+
+    public static CompletableFuture<Void> runAsync(Runnable task, Executor executor) {
+        return CompletableFuture.runAsync(wrap(task), executor);
+    }
+
+    public static <T> CompletableFuture<T> supplyAsync(Supplier<T> supplier) {
+        return CompletableFuture.supplyAsync(wrap(supplier));
+    }
+
+    public static <T> CompletableFuture<T> supplyAsync(Supplier<T> supplier, Executor executor) {
+        return CompletableFuture.supplyAsync(wrap(supplier), executor);
+    }
+
+    private static <T> Supplier<T> wrap(final Supplier<T> supplier) {
+        final Recorder.AsyncToken token = Recorder.captureAsync();
+        return new Supplier<T>() {
+            @Override public T get() {
+                Recorder.AsyncScope scope = Recorder.resumeAsync(token);
+                try { return supplier.get(); } finally { Recorder.closeAsync(scope); }
             }
         };
     }
