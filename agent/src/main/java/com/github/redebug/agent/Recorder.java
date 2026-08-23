@@ -148,6 +148,7 @@ public final class Recorder {
         if (scope == null) return;
         if (scope.resumed != null) {
             scope.resumed.callStacks.remove();
+            scope.resumed.lastSnapshots.remove();
             scope.resumed.pendingAsync.decrementAndGet();
             persistWhenComplete(scope.resumed);
         }
@@ -280,7 +281,10 @@ public final class Recorder {
         final ThreadLocal<Deque<Long>> callStacks = new ThreadLocal<Deque<Long>>() {
             @Override protected Deque<Long> initialValue() { return new ArrayDeque<Long>(); }
         };
+        final ThreadLocal<Long> lastSnapshots = new ThreadLocal<Long>();
         boolean overflow;
+        String truncationReason = "";
+        long estimatedBytes;
         long durationNanos;
         int responseStatus = -1;
         Throwable failure;
@@ -303,7 +307,7 @@ public final class Recorder {
                 events.add(TraceEvent.enter(callId, now - startedNanos, currentDepth,
                     callId, parentCallId, className, methodName, descriptor, stack(config)));
             } else {
-                overflow = true;
+                overflow = true; truncationReason = "maxEvents";
             }
             MethodScope scope = new MethodScope(this, now, currentDepth, callId, parentCallId,
                 className, methodName, descriptor);
@@ -324,7 +328,7 @@ public final class Recorder {
                 callStack.removeLast();
             }
             if (events.size() >= config.maxEvents) {
-                overflow = true;
+                overflow = true; truncationReason = "maxEvents";
                 return;
             }
             long now = System.nanoTime();
@@ -335,11 +339,18 @@ public final class Recorder {
 
         synchronized void snapshot(MethodScope scope, int line, String[] names, Object[] values) {
             if (events.size() + snapshots.size() >= config.maxEvents) {
-                overflow = true;
+                overflow = true; truncationReason = "maxEvents";
                 return;
             }
-            snapshots.add(new SnapshotEvent(sequence.incrementAndGet(), scope.callId, line,
+            long estimate = 256L + (names == null ? 0L : names.length * 128L);
+            if (estimatedBytes + estimate > config.maxRecordingBytes) {
+                overflow = true; truncationReason = "maxRecordingBytes"; return;
+            }
+            estimatedBytes += estimate;
+            long snapshotId = sequence.incrementAndGet();
+            snapshots.add(new SnapshotEvent(snapshotId, scope.callId, line,
                 System.nanoTime() - startedNanos, new ArrayList<Long>(callStacks.get()), names, values));
+            lastSnapshots.set(Long.valueOf(snapshotId));
         }
 
         void finish(int status, Throwable throwable) {
@@ -350,11 +361,14 @@ public final class Recorder {
 
         synchronized void interaction(String kind, Map<String, String> fields) {
             if (events.size() + interactions.size() >= config.maxEvents) {
-                overflow = true;
+                overflow = true; truncationReason = "maxEvents";
                 return;
             }
+            Deque<Long> stack = callStacks.get();
+            long callId = stack.isEmpty() ? 0L : stack.peekLast().longValue();
+            Long snapshot = lastSnapshots.get();
             interactions.add(RecordingWriter.interactionJson(sequence.incrementAndGet(),
-                System.nanoTime() - startedNanos, kind, fields));
+                System.nanoTime() - startedNanos, callId, snapshot == null ? 0L : snapshot.longValue(), kind, fields));
         }
 
         private static List<String> stack(AgentConfig config) {
@@ -495,6 +509,11 @@ public final class Recorder {
             append(json, "snapshots", recording.snapshots.size()).append(',');
             append(json, "interactions", recording.interactions.size()).append("},");
             json.append("\"truncated\":").append(recording.overflow).append(',');
+            append(json, "truncationReason", recording.truncationReason).append(',');
+            json.append("\"agentConfig\":{");
+            append(json, "maxEvents", recording.config.maxEvents).append(',');
+            append(json, "maxRecordingBytes", recording.config.maxRecordingBytes).append(',');
+            append(json, "stackMode", recording.config.stackMode.name().toLowerCase()).append("},");
             json.append("\"files\":{\"calls\":\"calls.jsonl\",\"snapshots\":\"snapshots.jsonl\",\"interactions\":\"interactions.jsonl\"}");
             json.append('}');
             Files.write(path, Collections.singletonList(json.toString()), StandardCharsets.UTF_8);
@@ -591,11 +610,13 @@ public final class Recorder {
             }
         }
 
-        static String interactionJson(long sequence, long offsetNanos, String kind,
+        static String interactionJson(long sequence, long offsetNanos, long callId, long snapshotId, String kind,
                                       Map<String, String> fields) {
             StringBuilder json = new StringBuilder(256).append('{');
             append(json, "sequence", sequence).append(',');
             append(json, "offsetNanos", offsetNanos).append(',');
+            append(json, "callId", callId).append(',');
+            append(json, "snapshotId", snapshotId).append(',');
             append(json, "category", kind);
             for (Map.Entry<String, String> field : fields.entrySet()) {
                 json.append(',');

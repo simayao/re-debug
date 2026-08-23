@@ -87,6 +87,19 @@ public final class ReDebugAgent {
                             nameStartsWith("set").and(isMethod()).and(takesArguments(2))));
                 }
             })
+            .type(hasSuperType(named("org.springframework.core.task.TaskExecutor")))
+            .transform(new AgentBuilder.Transformer() {
+                @Override
+                public DynamicType.Builder<?> transform(DynamicType.Builder<?> target,
+                                                        TypeDescription type,
+                                                        ClassLoader classLoader,
+                                                        JavaModule module,
+                                                        ProtectionDomain domain) {
+                    return target.visit(Advice.to(AsyncTaskAdvice.class).on(
+                        named("execute").or(named("submit")).and(isMethod()).and(takesArgument(0, Runnable.class)
+                            .or(takesArgument(0, java.util.concurrent.Callable.class)))));
+                }
+            })
             .type(hasSuperType(named("java.sql.Connection")))
             .transform(new AgentBuilder.Transformer() {
                 @Override

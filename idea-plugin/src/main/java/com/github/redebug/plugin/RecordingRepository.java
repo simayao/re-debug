@@ -66,10 +66,12 @@ final class RecordingRepository {
     private RequestTrace openV1(Path directory) throws IOException {
         Map<Long, CallNode> calls = new LinkedHashMap<Long, CallNode>();
         Map<Long, List<FrameSnapshot>> frames = new LinkedHashMap<Long, List<FrameSnapshot>>();
-        Deque<Long> stack = new ArrayDeque<Long>();
+        Map<Long, Deque<Long>> stacks = new LinkedHashMap<Long, Deque<Long>>();
         final long[] next = { 1L };
         readJsonLines(directory.resolve("trace.jsonl"), json -> {
             String kind = string(json, "kind", "");
+            long threadId = number(json, "threadId", 0L);
+            Deque<Long> stack = stacks.computeIfAbsent(threadId, ignored -> new ArrayDeque<Long>());
             if ("ENTER".equals(kind)) {
                 long id = next[0]++;
                 long parent = stack.isEmpty() ? 0L : stack.peekLast();

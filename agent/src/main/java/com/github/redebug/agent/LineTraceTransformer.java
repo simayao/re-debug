@@ -52,7 +52,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
                                                                     String signature, String[] exceptions) {
                     org.objectweb.asm.MethodVisitor output = super.visitMethod(access, name, descriptor, signature, exceptions);
                     if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_SYNTHETIC)) != 0
-                        || "<clinit>".equals(name) || "<init>".equals(name)) return output;
+                        || "<clinit>".equals(name)) return output;
                     MethodNode buffer = find(source, name, descriptor);
                     if (buffer == null) return output;
                     return new TraceAdvice(output, access, name, descriptor, dotted, buffer);
@@ -91,9 +91,9 @@ final class LineTraceTransformer implements ClassFileTransformer {
         private final String methodName;
         private final String descriptor;
         private final List<LocalVariableNode> variables;
-        private final Map<LabelNode, Integer> positions = new HashMap<LabelNode, Integer>();
+        private final Map<Label, Integer> positions = new HashMap<Label, Integer>();
         private int scopeLocal;
-        private int instruction;
+        private boolean entered;
 
         TraceAdvice(org.objectweb.asm.MethodVisitor target, int access, String name, String descriptor,
                     String owner, MethodNode source) {
@@ -105,7 +105,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
                 ? new ArrayList<LocalVariableNode>() : source.localVariables;
             int index = 0;
             for (AbstractInsnNode node : source.instructions) {
-                if (node instanceof LabelNode) positions.put((LabelNode) node, Integer.valueOf(index));
+                if (node instanceof LabelNode) positions.put(((LabelNode) node).getLabel(), Integer.valueOf(index));
                 index++;
             }
         }
@@ -117,11 +117,14 @@ final class LineTraceTransformer implements ClassFileTransformer {
             invokeStatic(RECORDER, ENTER);
             scopeLocal = newLocal(SCOPE);
             storeLocal(scopeLocal);
+            entered = true;
         }
 
         @Override public void visitLineNumber(int line, Label start) {
             super.visitLineNumber(line, start);
-            List<LocalVariableNode> active = activeVariables(instruction);
+            if (!entered) return;
+            Integer position = positions.get(start);
+            List<LocalVariableNode> active = activeVariables(position == null ? -1 : position.intValue());
             loadLocal(scopeLocal); push(line);
             push(active.size()); newArray(Type.getType(String.class));
             for (int i = 0; i < active.size(); i++) { dup(); push(i); push(active.get(i).name); arrayStore(Type.getType(String.class)); }
@@ -138,13 +141,14 @@ final class LineTraceTransformer implements ClassFileTransformer {
         private List<LocalVariableNode> activeVariables(int at) {
             List<LocalVariableNode> result = new ArrayList<LocalVariableNode>();
             for (LocalVariableNode variable : variables) {
-                Integer start = positions.get(variable.start); Integer end = positions.get(variable.end);
+                Integer start = positions.get(variable.start.getLabel()); Integer end = positions.get(variable.end.getLabel());
                 if (start != null && end != null && start.intValue() <= at && at < end.intValue()) result.add(variable);
             }
             return result;
         }
 
         @Override protected void onMethodExit(int opcode) {
+            if (!entered) return;
             if (opcode == ATHROW) {
                 int error = newLocal(Type.getType(Throwable.class)); storeLocal(error);
                 loadLocal(scopeLocal); visitInsn(ACONST_NULL); loadLocal(error); invokeStatic(RECORDER, EXIT); loadLocal(error);
@@ -156,11 +160,5 @@ final class LineTraceTransformer implements ClassFileTransformer {
                 loadLocal(scopeLocal); loadLocal(returned); box(type); visitInsn(ACONST_NULL); invokeStatic(RECORDER, EXIT); loadLocal(returned);
             }
         }
-
-        @Override public void visitInsn(int opcode) { instruction++; super.visitInsn(opcode); }
-        @Override public void visitVarInsn(int opcode, int var) { instruction++; super.visitVarInsn(opcode, var); }
-        @Override public void visitTypeInsn(int opcode, String type) { instruction++; super.visitTypeInsn(opcode, type); }
-        @Override public void visitFieldInsn(int opcode, String owner, String name, String descriptor) { instruction++; super.visitFieldInsn(opcode, owner, name, descriptor); }
-        @Override public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean iface) { instruction++; super.visitMethodInsn(opcode, owner, name, descriptor, iface); }
     }
 }

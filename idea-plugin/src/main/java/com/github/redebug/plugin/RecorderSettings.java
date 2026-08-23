@@ -61,6 +61,7 @@ public final class RecorderSettings implements PersistentStateComponent<Recorder
         public int controlPort = 63343;
         public int maxBodyBytes = 1024 * 1024;
         public int maxEvents = 200_000;
+        public long maxRecordingBytes = 256L * 1024L * 1024L;
         public String token = UUID.randomUUID().toString();
     }
 }

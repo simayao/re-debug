@@ -18,10 +18,11 @@ final class AgentConfig {
     final StackMode stackMode;
     final int maxBodyBytes;
     final int maxEvents;
+    final long maxRecordingBytes;
 
     private AgentConfig(Path outputDirectory, int controlPort, String token,
                         List<String> includePrefixes, StackMode stackMode,
-                        int maxBodyBytes, int maxEvents) {
+                        int maxBodyBytes, int maxEvents, long maxRecordingBytes) {
         this.outputDirectory = outputDirectory;
         this.controlPort = controlPort;
         this.token = token;
@@ -29,6 +30,7 @@ final class AgentConfig {
         this.stackMode = stackMode;
         this.maxBodyBytes = maxBodyBytes;
         this.maxEvents = maxEvents;
+        this.maxRecordingBytes = maxRecordingBytes;
     }
 
     static AgentConfig parse(String arguments) {
@@ -39,6 +41,7 @@ final class AgentConfig {
         int port = 63343;
         int maxBody = 1024 * 1024;
         int maxEvents = 200_000;
+        long maxRecordingBytes = 256L * 1024L * 1024L;
         StackMode stackMode = StackMode.TRACE;
 
         if (arguments != null && !arguments.trim().isEmpty()) {
@@ -54,6 +57,7 @@ final class AgentConfig {
                     else if ("port".equals(key)) port = Integer.parseInt(value);
                     else if ("maxBodyBytes".equals(key)) maxBody = Integer.parseInt(value);
                     else if ("maxEvents".equals(key)) maxEvents = Integer.parseInt(value);
+                    else if ("maxRecordingBytes".equals(key)) maxRecordingBytes = Long.parseLong(value);
                     else if ("stackMode".equals(key)) stackMode = "full".equalsIgnoreCase(value) ? StackMode.FULL : StackMode.TRACE;
                 } catch (RuntimeException ignored) {
                     System.err.println("[ReDebug] Ignoring invalid agent option: " + entry);
@@ -68,7 +72,8 @@ final class AgentConfig {
         }
         return new AgentConfig(Paths.get(output), port, token,
             Collections.unmodifiableList(prefixes), stackMode,
-            Math.max(1024, maxBody), Math.max(1000, maxEvents));
+            Math.max(1024, maxBody), Math.max(1000, maxEvents),
+            Math.max(1024L * 1024L, maxRecordingBytes));
     }
 
     private static String decode(String value) {

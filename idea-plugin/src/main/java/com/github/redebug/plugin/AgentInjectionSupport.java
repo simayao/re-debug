@@ -43,6 +43,7 @@ final class AgentInjectionSupport {
             + ";stackMode=" + settings.stackMode
             + ";maxBodyBytes=" + settings.maxBodyBytes
             + ";maxEvents=" + settings.maxEvents;
+        options += ";maxRecordingBytes=" + settings.maxRecordingBytes;
         String argument = AGENT_PREFIX + agent.toAbsolutePath() + "=" + options;
         System.err.println("[ReDebug] Injecting agent for " + runConfiguration.getName() + ": " + argument);
         javaParameters.getVMParametersList().add(argument);

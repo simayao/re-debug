@@ -16,6 +16,8 @@ import java.awt.geom.AffineTransform;
 import java.awt.geom.Rectangle2D;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /** Native, storage-agnostic dynamic call graph canvas. */
@@ -23,6 +25,7 @@ final class CallGraphCanvas extends JPanel {
     private static final int WIDTH = 210;
     private static final int HEIGHT = 54;
     private final Map<Long, Rectangle2D.Double> bounds = new LinkedHashMap<Long, Rectangle2D.Double>();
+    private final Set<Long> collapsed = new HashSet<Long>();
     private RequestTrace trace;
     private Consumer<CallNode> selection = ignored -> {};
     private long selected;
@@ -44,7 +47,12 @@ final class CallGraphCanvas extends JPanel {
                 Point model = toModel(event.getPoint());
                 for (Map.Entry<Long, Rectangle2D.Double> entry : bounds.entrySet()) {
                     if (entry.getValue().contains(model)) {
-                        selected = entry.getKey(); repaint(); selection.accept(trace.calls.get(selected)); return;
+                        selected = entry.getKey();
+                        if (event.getClickCount() == 2) {
+                            if (!collapsed.add(selected)) collapsed.remove(selected);
+                            relayout();
+                        }
+                        repaint(); selection.accept(trace.calls.get(selected)); return;
                     }
                 }
             }
@@ -58,7 +66,12 @@ final class CallGraphCanvas extends JPanel {
 
     void setSelectionListener(Consumer<CallNode> selection) { this.selection = selection; }
     void setTrace(RequestTrace trace) {
-        this.trace = trace; selected = 0L; bounds.clear();
+        this.trace = trace; selected = 0L; collapsed.clear();
+        relayout();
+    }
+
+    private void relayout() {
+        bounds.clear();
         int[] row = { 0 };
         for (CallNode root : trace.roots()) layout(root, 0, row);
         setPreferredSize(new Dimension(900, Math.max(500, row[0] * 82 + 80)));
@@ -69,6 +82,7 @@ final class CallGraphCanvas extends JPanel {
 
     private void layout(CallNode call, int depth, int[] row) {
         bounds.put(call.callId, new Rectangle2D.Double(depth * 250, row[0]++ * 82, WIDTH, HEIGHT));
+        if (collapsed.contains(call.callId)) return;
         for (Long child : call.children) layout(trace.calls.get(child), depth + 1, row);
     }
 
@@ -86,7 +100,7 @@ final class CallGraphCanvas extends JPanel {
         for (CallNode call : trace.calls.values()) {
             Rectangle2D child = bounds.get(call.callId);
             Rectangle2D parent = bounds.get(call.parentCallId);
-            if (parent != null) {
+            if (child != null && parent != null) {
                 g.setColor(new Color(0x8892A0));
                 CallNode parentCall = trace.calls.get(call.parentCallId);
                 if (parentCall != null && !parentCall.threadName.equals(call.threadName)) {
@@ -100,6 +114,7 @@ final class CallGraphCanvas extends JPanel {
         FontMetrics metrics = g.getFontMetrics();
         for (CallNode call : trace.calls.values()) {
             Rectangle2D.Double box = bounds.get(call.callId);
+            if (box == null) continue;
             g.setColor(call.failed ? new Color(0xFFF0F0) : call.callId == selected ? new Color(0xDDEBFF) : Color.WHITE);
             g.fillRoundRect((int) box.x, (int) box.y, WIDTH, HEIGHT, 12, 12);
             g.setColor(call.failed ? new Color(0xD04444) : call.callId == selected ? new Color(0x3478C9) : new Color(0x687386));

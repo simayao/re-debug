@@ -31,9 +31,19 @@ final class SourceResolver {
         if (file == null || file.getVirtualFile() == null) return "No source file for " + call.className;
         int offset = method == null ? type.getTextOffset() : method.getTextOffset();
         Document document = PsiDocumentManager.getInstance(project).getDocument(file);
-        if (line > 0 && document != null && line <= document.getLineCount()) offset = document.getLineStartOffset(line - 1);
+        boolean exactLine = false;
+        if (line > 0 && document != null && line <= document.getLineCount()) {
+            int recordedOffset = document.getLineStartOffset(line - 1);
+            if (method != null && method.getTextRange().contains(recordedOffset)) {
+                offset = recordedOffset;
+                exactLine = true;
+            }
+        }
         new OpenFileDescriptor(project, file.getVirtualFile(), offset).navigate(true);
-        return method == null ? "Method overload not found; opened class" : line > 0 ? "Opened recorded line " + line : "Opened method declaration";
+        return method == null ? "Method overload not found; opened class"
+            : exactLine ? "Opened recorded line " + line
+            : line > 0 ? "Recorded line no longer belongs to the method; opened declaration"
+            : "Opened method declaration";
     }
 
     private static String descriptor(PsiMethod method) {
