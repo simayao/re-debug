@@ -62,6 +62,8 @@ public final class RecorderSettings implements PersistentStateComponent<Recorder
         public int maxBodyBytes = 1024 * 1024;
         public int maxEvents = 200_000;
         public long maxRecordingBytes = 256L * 1024L * 1024L;
+        public long asyncWaitMillis = 30_000L;
+        public int maxAsyncTasks = 1024;
         public String token = UUID.randomUUID().toString();
     }
 }

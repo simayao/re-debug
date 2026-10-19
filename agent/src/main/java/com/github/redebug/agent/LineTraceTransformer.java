@@ -5,11 +5,16 @@ import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
+import org.objectweb.asm.TypeReference;
+import org.objectweb.asm.TypePath;
+import org.objectweb.asm.AnnotationVisitor;
+import org.objectweb.asm.tree.TypeAnnotationNode;
+import org.objectweb.asm.tree.TryCatchBlockNode;
 import org.objectweb.asm.commons.AdviceAdapter;
+import org.objectweb.asm.commons.AnalyzerAdapter;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.LabelNode;
-import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.LocalVariableNode;
 import org.objectweb.asm.tree.MethodNode;
 
@@ -24,6 +29,8 @@ import java.util.Map;
 final class LineTraceTransformer implements ClassFileTransformer {
     private static final Type RECORDER = Type.getType(Recorder.class);
     private static final Type SCOPE = Type.getType(Recorder.MethodScope.class);
+    private static final org.objectweb.asm.commons.Method ACTIVE = new org.objectweb.asm.commons.Method(
+        "isTracing", Type.BOOLEAN_TYPE, new Type[0]);
     private static final org.objectweb.asm.commons.Method ENTER = new org.objectweb.asm.commons.Method(
         "methodEnter", SCOPE, new Type[] { Type.getType(String.class), Type.getType(String.class),
         Type.getType(String.class), Type.getType(Object.class), Type.getType(Object[].class) });
@@ -41,10 +48,11 @@ final class LineTraceTransformer implements ClassFileTransformer {
     public byte[] transform(ClassLoader loader, String className, Class<?> redefining,
                             ProtectionDomain domain, byte[] bytes) {
         String dotted = className == null ? null : className.replace('/', '.');
-        if (!config.includes(dotted) || dotted.startsWith("com.github.redebug.agent.")) return null;
+        if (!config.includes(dotted)) return null;
         try {
             ClassNode source = new ClassNode(Opcodes.ASM9);
             new ClassReader(bytes).accept(source, ClassReader.EXPAND_FRAMES);
+            if ((source.access & (Opcodes.ACC_INTERFACE | Opcodes.ACC_ANNOTATION)) != 0) return null;
             ClassWriter writer = new SafeClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS, loader);
             source.accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9, writer) {
                 @Override
@@ -55,7 +63,9 @@ final class LineTraceTransformer implements ClassFileTransformer {
                         || "<clinit>".equals(name)) return output;
                     MethodNode buffer = find(source, name, descriptor);
                     if (buffer == null) return output;
-                    return new TraceAdvice(output, access, name, descriptor, dotted, buffer);
+                    TraceAdvice advice = new TraceAdvice(output, access, name, descriptor, dotted, buffer);
+                    advice.analyzer = new AnalyzerAdapter(source.name, access, name, descriptor, advice);
+                    return advice.analyzer;
                 }
             });
             return writer.toByteArray();
@@ -94,6 +104,12 @@ final class LineTraceTransformer implements ClassFileTransformer {
         private final Map<Label, Integer> positions = new HashMap<Label, Integer>();
         private int scopeLocal;
         private boolean entered;
+        private AnalyzerAdapter analyzer;
+        private final Label bodyStart = new Label();
+        private final List<TryCatchBlockNode> originalHandlers = new ArrayList<>();
+        private final List<TypeAnnotationNode> visibleCatchAnnotations = new ArrayList<>();
+        private final List<TypeAnnotationNode> invisibleCatchAnnotations = new ArrayList<>();
+        private int injectedHandlers;
 
         TraceAdvice(org.objectweb.asm.MethodVisitor target, int access, String name, String descriptor,
                     String owner, MethodNode source) {
@@ -111,31 +127,65 @@ final class LineTraceTransformer implements ClassFileTransformer {
         }
 
         @Override protected void onMethodEnter() {
-            push(owner); push(methodName); push(descriptor);
-            if ((methodAccess & Opcodes.ACC_STATIC) == 0) loadThis(); else visitInsn(Opcodes.ACONST_NULL);
-            loadArgArray();
-            invokeStatic(RECORDER, ENTER);
             scopeLocal = newLocal(SCOPE);
+            visitInsn(Opcodes.ACONST_NULL);
             storeLocal(scopeLocal);
+            guarded(() -> {
+                Label inactive = new Label();
+                invokeStatic(RECORDER, ACTIVE);
+                ifZCmp(EQ, inactive);
+                push(owner); push(methodName); push(descriptor);
+                if ((methodAccess & Opcodes.ACC_STATIC) == 0) loadThis(); else visitInsn(Opcodes.ACONST_NULL);
+                loadArgArray();
+                invokeStatic(RECORDER, ENTER);
+                storeLocal(scopeLocal);
+                mark(inactive);
+            });
+            mark(bodyStart);
             entered = true;
         }
 
         @Override public void visitLineNumber(int line, Label start) {
             super.visitLineNumber(line, start);
-            if (!entered) return;
+            if (!entered || analyzer.stack == null) return;
+            List<Type> stackTypes = new ArrayList<>();
+            for (Object item : analyzer.stack) {
+                // A snapshot between NEW and invokespecial must not expose an uninitialized object.
+                if (item instanceof Label || Opcodes.UNINITIALIZED_THIS.equals(item)) return;
+                if (Opcodes.TOP.equals(item)) continue;
+                if (Opcodes.INTEGER.equals(item)) stackTypes.add(Type.INT_TYPE);
+                else if (Opcodes.FLOAT.equals(item)) stackTypes.add(Type.FLOAT_TYPE);
+                else if (Opcodes.LONG.equals(item)) stackTypes.add(Type.LONG_TYPE);
+                else if (Opcodes.DOUBLE.equals(item)) stackTypes.add(Type.DOUBLE_TYPE);
+                else if (item instanceof String) stackTypes.add(Type.getObjectType((String) item));
+                else stackTypes.add(Type.getType(Object.class));
+            }
+            int[] savedStack = new int[stackTypes.size()];
+            for (int i = stackTypes.size() - 1; i >= 0; i--) {
+                savedStack[i] = newLocal(stackTypes.get(i));
+                storeLocal(savedStack[i]);
+            }
             Integer position = positions.get(start);
             List<LocalVariableNode> active = activeVariables(position == null ? -1 : position.intValue());
-            loadLocal(scopeLocal); push(line);
-            push(active.size()); newArray(Type.getType(String.class));
-            for (int i = 0; i < active.size(); i++) { dup(); push(i); push(active.get(i).name); arrayStore(Type.getType(String.class)); }
-            push(active.size()); newArray(Type.getType(Object.class));
-            for (int i = 0; i < active.size(); i++) {
-                LocalVariableNode variable = active.get(i);
-                Type variableType = Type.getType(variable.desc);
-                dup(); push(i); super.visitVarInsn(variableType.getOpcode(Opcodes.ILOAD), variable.index); box(variableType);
-                arrayStore(Type.getType(Object.class));
-            }
-            invokeStatic(RECORDER, LINE);
+            Label inactive = new Label();
+            guarded(() -> {
+                loadLocal(scopeLocal);
+                invokeStatic(RECORDER, new org.objectweb.asm.commons.Method("isCapturing", Type.BOOLEAN_TYPE, new Type[] { SCOPE }));
+                ifZCmp(EQ, inactive);
+                loadLocal(scopeLocal); push(line);
+                push(active.size()); newArray(Type.getType(String.class));
+                for (int i = 0; i < active.size(); i++) { dup(); push(i); push(active.get(i).name); arrayStore(Type.getType(String.class)); }
+                push(active.size()); newArray(Type.getType(Object.class));
+                for (int i = 0; i < active.size(); i++) {
+                    LocalVariableNode variable = active.get(i);
+                    Type variableType = Type.getType(variable.desc);
+                    dup(); push(i); super.visitVarInsn(variableType.getOpcode(Opcodes.ILOAD), variable.index); box(variableType);
+                    arrayStore(Type.getType(Object.class));
+                }
+                invokeStatic(RECORDER, LINE);
+            });
+            mark(inactive);
+            for (int local : savedStack) loadLocal(local);
         }
 
         private List<LocalVariableNode> activeVariables(int at) {
@@ -148,16 +198,76 @@ final class LineTraceTransformer implements ClassFileTransformer {
         }
 
         @Override protected void onMethodExit(int opcode) {
-            if (!entered) return;
-            if (opcode == ATHROW) {
-                int error = newLocal(Type.getType(Throwable.class)); storeLocal(error);
-                loadLocal(scopeLocal); visitInsn(ACONST_NULL); loadLocal(error); invokeStatic(RECORDER, EXIT); loadLocal(error);
-            } else if (opcode == RETURN) {
-                loadLocal(scopeLocal); visitInsn(ACONST_NULL); visitInsn(ACONST_NULL); invokeStatic(RECORDER, EXIT);
+            // ATHROW may be caught inside this method. Only the outer handler records an escaping failure.
+            if (!entered || opcode == ATHROW) return;
+            if (opcode == RETURN) {
+                guarded(() -> {
+                    loadLocal(scopeLocal); visitInsn(ACONST_NULL); visitInsn(ACONST_NULL); invokeStatic(RECORDER, EXIT);
+                });
             } else {
                 Type type = Type.getReturnType(methodDesc);
                 int returned = newLocal(type); storeLocal(returned);
-                loadLocal(scopeLocal); loadLocal(returned); box(type); visitInsn(ACONST_NULL); invokeStatic(RECORDER, EXIT); loadLocal(returned);
+                guarded(() -> {
+                    loadLocal(scopeLocal); loadLocal(returned); box(type); visitInsn(ACONST_NULL); invokeStatic(RECORDER, EXIT);
+                });
+                loadLocal(returned);
+            }
+        }
+
+        @Override public void visitTryCatchBlock(Label start, Label end, Label handler, String type) {
+            originalHandlers.add(new TryCatchBlockNode(
+                new LabelNode(start), new LabelNode(end), new LabelNode(handler), type));
+        }
+
+        @Override public AnnotationVisitor visitTryCatchAnnotation(int typeRef, TypePath typePath,
+                                                                   String descriptor, boolean visible) {
+            TypeAnnotationNode annotation = new TypeAnnotationNode(typeRef, typePath, descriptor);
+            (visible ? visibleCatchAnnotations : invisibleCatchAnnotations).add(annotation);
+            return annotation;
+        }
+
+        private void guarded(Runnable emission) {
+            Label start = new Label(), end = new Label(), handler = new Label(), done = new Label();
+            // Recorder failures must be handled before the application's own catch blocks.
+            super.visitTryCatchBlock(start, end, handler, "java/lang/Throwable");
+            injectedHandlers++;
+            mark(start);
+            emission.run();
+            mark(end);
+            goTo(done);
+            mark(handler);
+            pop();
+            mark(done);
+        }
+
+        @Override public void visitMaxs(int maxStack, int maxLocals) {
+            for (TryCatchBlockNode handler : originalHandlers) {
+                super.visitTryCatchBlock(handler.start.getLabel(), handler.end.getLabel(), handler.handler.getLabel(), handler.type);
+            }
+            writeCatchAnnotations(visibleCatchAnnotations, true);
+            writeCatchAnnotations(invisibleCatchAnnotations, false);
+            if (entered) {
+                Label bodyEnd = new Label(), handler = new Label();
+                mark(bodyEnd);
+                // Registered last so application catch/finally blocks retain their original priority.
+                super.visitTryCatchBlock(bodyStart, bodyEnd, handler, "java/lang/Throwable");
+                mark(handler);
+                int error = newLocal(Type.getType(Throwable.class));
+                storeLocal(error);
+                guarded(() -> {
+                    loadLocal(scopeLocal); visitInsn(ACONST_NULL); loadLocal(error); invokeStatic(RECORDER, EXIT);
+                });
+                loadLocal(error);
+                mv.visitInsn(ATHROW);
+            }
+            super.visitMaxs(maxStack, maxLocals);
+        }
+
+        private void writeCatchAnnotations(List<TypeAnnotationNode> annotations, boolean visible) {
+            for (TypeAnnotationNode annotation : annotations) {
+                int originalIndex = new TypeReference(annotation.typeRef).getTryCatchBlockIndex();
+                int typeRef = TypeReference.newTryCatchReference(originalIndex + injectedHandlers).getValue();
+                annotation.accept(super.visitTryCatchAnnotation(typeRef, annotation.typePath, annotation.desc, visible));
             }
         }
     }

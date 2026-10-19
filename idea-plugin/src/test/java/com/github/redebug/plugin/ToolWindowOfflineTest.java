@@ -1,0 +1,102 @@
+package com.github.redebug.plugin;
+
+import com.intellij.testFramework.fixtures.BasePlatformTestCase;
+import com.intellij.testFramework.PlatformTestUtil;
+import com.sun.net.httpserver.HttpServer;
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.ActionEvent;
+import java.net.InetSocketAddress;
+import java.nio.file.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Exercises the real tool-window actions inside the IntelliJ test sandbox. */
+public class ToolWindowOfflineTest extends BasePlatformTestCase {
+    public void testRefreshOpenButtonsAndShortcutsNeverContactOnlineEndpoints() throws Exception {
+        AtomicInteger onlineCalls = new AtomicInteger();
+        HttpServer online = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        online.createContext("/", exchange -> { onlineCalls.incrementAndGet(); exchange.sendResponseHeaders(500, -1); exchange.close(); });
+        online.start();
+        Path root = Files.createTempDirectory("history-tool-window");
+        ReDebugToolWindowFactory.ReDebugPanel panel = null;
+        try {
+            Path recording = Files.createDirectories(root.resolve("one"));
+            Files.writeString(recording.resolve("metadata.properties"), "request.method=POST\nrequest.url=http://127.0.0.1:"
+                + online.getAddress().getPort() + "/business\n");
+            Files.writeString(recording.resolve("recording.json"), "{\"schemaVersion\":2}");
+            Files.writeString(recording.resolve("calls.jsonl"), "{\"kind\":\"CALL_START\",\"callId\":1,\"threadId\":1,\"className\":\"missing.Type\"}\n");
+            Files.writeString(recording.resolve("snapshots.jsonl"), "{\"snapshotId\":2,\"callId\":1,\"line\":10,\"stack\":[1]}\n"
+                + "{\"snapshotId\":5,\"callId\":1,\"line\":11,\"stack\":[1]}\n");
+            RecorderSettings.Data data = RecorderSettings.getInstance(getProject()).data();
+            data.outputDirectory = root.toString(); data.controlPort = online.getAddress().getPort();
+            panel = new ReDebugToolWindowFactory.ReDebugPanel(getProject());
+            panel.refresh();
+            awaitLoaded(panel);
+            assertEquals(2, panel.history().session().cursor().snapshotId);
+            JButton refresh = button(panel.component(), "Refresh local recordings");
+            assertNotNull(refresh);
+            HistorySession beforeRefresh = panel.history().session();
+            refresh.doClick(); awaitLoaded(panel, beforeRefresh);
+            for (String name : new String[]{"Record next request", "Stop recording", "Check Agent", "Resend HTTP request", "Record + resend HTTP request"}) {
+                JButton hiddenOnlineButton = button(panel.component(), name);
+                assertNotNull(hiddenOnlineButton);
+                hiddenOnlineButton.doClick(); // Must be guarded even when invoked while its tab is hidden.
+            }
+            for (String name : new String[]{"first", "last", "previous", "next", "back"}) {
+                panel.history().getActionMap().get(name).actionPerformed(new ActionEvent(panel.history(), 0, name));
+            }
+            panel.history().jump(5); panel.history().observe(1);
+            assertEquals(5, panel.history().session().cursor().snapshotId);
+            assertEquals(0, onlineCalls.get());
+            panel.component().setSize(480, 820);
+            for (int pass = 0; pass < 4; pass++) layout(panel.component());
+            assertFullyInsideRow(button(panel.component(), "Filter"));
+            assertFullyInsideRow(button(panel.component(), "Cancel loading"));
+            assertFullyInsideRow(button(panel.component(), "Back"));
+            panel.component().setSize(1450, 1000);
+            layout(panel.component());
+            java.awt.image.BufferedImage preview = new java.awt.image.BufferedImage(1450, 1000, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            java.awt.Graphics2D graphics = preview.createGraphics();
+            panel.component().printAll(graphics); graphics.dispose();
+            Path previewPath = Path.of("build/reports/history-ui.png");
+            Files.createDirectories(previewPath.getParent()); javax.imageio.ImageIO.write(preview, "png", previewPath.toFile());
+            // Version/cancellation handling: stale callbacks may not revive a disposed panel.
+            panel.refresh(); panel.close(); PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            assertNull(panel.history().session()); assertEquals(0, onlineCalls.get());
+        } finally {
+            if (panel != null) panel.close();
+            online.stop(0);
+            try (java.util.stream.Stream<Path> paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+    private static void awaitLoaded(ReDebugToolWindowFactory.ReDebugPanel panel) throws Exception { awaitLoaded(panel, null); }
+    private static void awaitLoaded(ReDebugToolWindowFactory.ReDebugPanel panel, HistorySession previous) throws Exception {
+        long deadline = System.nanoTime() + 10_000_000_000L;
+        do {
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            if (panel.history().session() != null && panel.history().session() != previous) return;
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        fail("local history did not load");
+    }
+    private static void assertFullyInsideRow(JButton button) {
+        assertNotNull(button);
+        assertTrue(button.getText() + " clipped horizontally", button.getX() >= 0
+            && button.getX() + button.getWidth() <= button.getParent().getWidth());
+        assertTrue(button.getText() + " clipped vertically", button.getY() >= 0
+            && button.getY() + button.getHeight() <= button.getParent().getHeight());
+    }
+    private static void layout(Container parent) {
+        parent.doLayout();
+        for (Component child : parent.getComponents()) if (child instanceof Container container) layout(container);
+    }
+    private static JButton button(Container parent, String text) {
+        for (Component child : parent.getComponents()) {
+            if (child instanceof JButton b && text.equals(b.getText())) return b;
+            if (child instanceof Container c) { JButton found = button(c, text); if (found != null) return found; }
+        }
+        return null;
+    }
+}

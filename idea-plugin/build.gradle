@@ -54,3 +54,21 @@ tasks.named('processResources') {
 tasks.named('buildPlugin') {
     dependsOn project(':agent').tasks.named('fatAgentJar')
 }
+
+// Offline browser integration: record in an isolated JVM, then inspect after it exits.
+dependencies {
+    testImplementation project(':agent')
+    testImplementation 'com.h2database:h2:2.2.224'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.debugOptions.debugLevel = 'source,lines,vars'
+}
+
+tasks.withType(Test).configureEach {
+    dependsOn project(':agent').tasks.named('fatAgentJar')
+    doFirst {
+        systemProperty 'redebug.history.agentJar', project(':agent').tasks.named('fatAgentJar').get().archiveFile.get().asFile.absolutePath
+        systemProperty 'redebug.history.classpath', sourceSets.test.runtimeClasspath.asPath
+    }
+}

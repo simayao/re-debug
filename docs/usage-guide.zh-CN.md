@@ -1,7 +1,7 @@
 # ReDebug 中文使用指南
 
 本文说明如何安装、配置和使用 ReDebug，在 IntelliJ IDEA 中录制一次
-Spring Boot 请求并进行回放调试。
+Spring Boot 请求，在请求完成后离线只读调试，或选择在线重新发送请求。
 
 ## 1. 使用前确认
 
@@ -11,7 +11,7 @@ Spring Boot 请求并进行回放调试。
 - Web 层使用 Spring MVC。
 - 请求最终进入 `DispatcherServlet`。
 - 应用通过 IDEA 的 Java Run 或 Debug Configuration 启动。
-- 希望查看一次请求经过的业务方法、异常和耗时。
+- 希望离线查看一次请求的调用栈、源码行、冻结变量、异常和耗时。
 - 希望重新发送同一 HTTP 请求，并用 IDEA 原生断点继续调试。
 
 以下场景当前不适用：
@@ -66,6 +66,8 @@ View -> Tool Windows -> ReDebug
 
 ## 4. 配置工具窗口
 
+点击 `Recorder settings` 展开录制设置。默认折叠设置，为只读时间轴和变量树留出空间；窄窗口中的操作栏会自动换行。
+
 ### 4.1 Inject recorder into Java run/debug configurations
 
 保持勾选后，插件会向 IDEA 启动的 Java 进程增加：
@@ -104,6 +106,10 @@ com.example.order,com.example.payment,com.example.shared
 com.example
 ```
 
+留空时仍可录制 HTTP 请求，但不会对业务方法和源码行插桩。填写后需要重启目标应用。
+包名按完整边界匹配：`com.example` 包含它的子包，但不会包含 `com.exampleother`。
+JDK、Agent 和插桩依赖始终被排除，即使手动填写其包名也不会启用。
+
 不要填写：
 
 ```text
@@ -138,6 +144,26 @@ http://localhost:9090/api/orders?id=100
 
 它适合将录制请求回放到另一个本地端口或测试环境。
 
+### 异步等待与记录状态
+
+`Async wait (ms)` 控制 HTTP 请求结束后等待异步任务的时间，默认 `30000`，可配置范围为 `100` 到 `3600000` 毫秒。保存后需要重启目标应用。调试异步线程时，可提高该值，避免长时间停在断点导致记录提前截断。
+
+任务正常结束、提交被拒绝或执行前被取消后，Agent 会结算等待计数。任务已经开始执行时，Future 的取消结果并不代表业务代码已经结束，因此仍等待任务退出或超时。超时后保存带 `asyncTimeout` 的部分记录；业务任务继续按原来的应用逻辑运行，迟到事件不再写入该记录。
+
+控制状态中，`recording` 表示请求正在录制，`waiting` 表示请求已结束但还有异步任务，`writing` 表示正在保存，`idle` 表示可以再次录制。等待或写入期间不能开始另一份录制。发布后点击 `Refresh local recordings` 查看，`Details` 显示截断原因以及被拒绝、取消、超时和未跟踪的任务数量。
+
+若状态为 `failed`，`lastError` 会说明写入错误，最近成功记录保持不变。处理目录权限或磁盘问题后点击 `Stop recording` 确认错误，再重新录制；更改输出目录配置需要重启目标应用。`Stop recording` 不会终止正在执行的业务任务。
+
+支持已插桩调用点的 Executor 提交、CompletableFuture `runAsync/supplyAsync` 工厂，以及 Spring 执行器的 `execute/submit`。已经验证 Spring 6.1.6 的 `@Async` 返回 `Future` 路径。原始 Thread、定时任务、CompletableFuture 后续阶段及 Reactor 尚未自动传播上下文；未实际执行的任务、手工取消的原始 FutureTask 或第三方丢弃队列，会通过超时策略发布部分记录。
+
+### 录制限额与后台保存
+
+`maxEvents` 是方法事件、快照和交互事件的合计上限。`maxRecordingBytes` 限制发布目录中文件内容的总字节数；兼容的 `calls.jsonl` 和 `trace.jsonl` 两份文件都计入预算。事件按实际 UTF-8 字节计费，超限后停止采集，记录中保留 `maxEvents` 或 `maxRecordingBytes` 原因，已开始调用可能缺少结束事件。
+
+请求体的有效上限为 `min(maxBodyBytes, maxRecordingBytes / 4)`，另外保留 256 KiB 用于元数据和异常摘要。URL 最多 4096 字符，方法最多 64 字符，请求头使用 8192 的字符及编码开销预算，并限制头名称/值数量。异常文件保存有界摘要和最多 64 个堆栈帧，交互最多 100 个字段、每项最多 4096 字符。截断请求 URL、请求头或请求体后，插件会拒绝回放，避免发送不完整请求。
+
+保存由单个后台线程执行，队列最多等待一份记录；`writing` 状态下不能开始另一份录制。队列满或磁盘写入失败会进入 `failed`，不会把半成品作为成功记录。正常退出时最多等待后台保存 5 秒；强制终止 JVM 或文件系统长时间无响应时，仍可能留下隐藏临时目录。字节限额不是 JVM 堆占用的精确上限，性能基线尚待测量。
+
 ### 4.5 Control port
 
 插件通过本地回环地址与目标 JVM 通信：
@@ -164,7 +190,7 @@ http://127.0.0.1:<Control port>
 
 1. 端口是 `1` 到 `65535` 之间的有效端口。
 2. 该端口没有被其他进程占用。
-3. 在启动 Spring Boot 之前先点击 `Save`。
+3. 在启动 Spring Boot 之前先点击 `Save settings`。
 4. 保存后必须重新 Run 或 Debug 目标应用。
 5. 目标应用启动日志显示相同端口：
 
@@ -202,7 +228,7 @@ lsof -nP -iTCP:63343 -sTCP:LISTEN
 - CPU 和文件体积会显著增加。
 - 仅建议短时间诊断复杂问题。
 
-完成配置后点击 `Save`。
+完成配置后点击 `Save settings`。
 
 ## 5. 启动 Spring Boot 应用
 
@@ -252,7 +278,7 @@ PASS: Spring Boot request was recorded successfully.
    Control port: 63343
    ```
 
-3. 点击 `Save`。
+3. 点击 `Save settings`。
 4. 通过 `ReDebugSampleApplication.main()` 左侧的运行图标创建并启动
    `Application` 配置，不要使用 Maven `spring-boot:run`。
 5. 打开并执行 `sample-app/requests.http` 中的 `/diagnostics` 请求。
@@ -270,11 +296,11 @@ PASS: Spring Boot request was recorded successfully.
 ## 6. 录制一次请求
 
 1. 确认 Spring Boot 应用已经启动。
-2. 在 ReDebug 工具窗口点击 `Record next request`。
+2. 在 ReDebug 工具窗口进入 `Online operations`，点击 `Record next request`。
 3. 状态区域应显示 Agent 已进入 `armed` 状态。
 4. 立即发送需要录制的目标请求。
 5. 请求完成后，Agent 自动退出录制状态。
-6. 点击 `Refresh`。
+6. 点击 `Refresh local recordings`。
 7. 在录制列表中选择最新记录。
 
 “下一次请求”是字面含义。点击按钮后，任何先到达 Spring MVC 的请求都可能被
@@ -297,41 +323,44 @@ PASS: Spring Boot request was recorded successfully.
 - HTTP 响应状态码。
 - 原始请求 URL。
 
-选择记录后，下方区域显示元数据和 `trace.jsonl` 的前 5,000 个事件。
+选择记录后默认使用 `Read-only debug`，无需启动目标应用或连接 Agent。本地刷新也不访问网络。
 
-事件示例：
+### 7.1 时间轴与直接跳转
 
-```json
-{"sequence":1,"kind":"ENTER","offsetNanos":1200,"durationNanos":-1,"threadId":42,"threadName":"http-nio-8080-exec-1","depth":0,"className":"com.example.OrderService","methodName":"create","descriptor":"(Lcom/example/CreateOrder;)V"}
-{"sequence":2,"kind":"EXIT","offsetNanos":4200000,"durationNanos":4198800,"threadId":42,"threadName":"http-nio-8080-exec-1","depth":0,"className":"com.example.OrderService","methodName":"create","descriptor":"(Lcom/example/CreateOrder;)V"}
-```
+- 时间轴显示快照 ID、相对时间、线程身份、方法和源码行。
+- 在 `Snapshot ID` 输入 ID 后点击 `Jump`，立即定位该快照，无需执行前序代码。
+- 用 `First / Previous / Next / Last` 浏览，在 `REQUEST / THREAD / CALL` 中切换范围。
+- `Class / method` 支持按名称片段筛选，`Line` 按行号筛选；同一行的多次执行分别保留。
+- ID 不存在时保留原位置；有效 ID 被筛选隐藏时，跳转会清除筛选并切换整个请求范围。
+- `Back` 返回上一个游标位置。快捷键为 `Alt+Left/Right`、`Alt+Home/End`、`Alt+Backspace`，`Alt+G` 聚焦 ID 输入框。
+- `Cancel loading` 可取消解析或筛选；切换记录后旧任务结果不会覆盖新记录。
 
-主要字段：
+### 7.2 选择栈层并阅读变量
 
-| 字段 | 含义 |
-| --- | --- |
-| `sequence` | 请求内事件顺序 |
-| `kind` | `ENTER`、`EXIT` 或 `THROW` |
-| `offsetNanos` | 相对请求开始的纳秒偏移 |
-| `durationNanos` | 方法执行耗时；进入事件为 `-1` |
-| `threadId` | JVM 线程 ID |
-| `threadName` | JVM 线程名 |
-| `depth` | 当前方法在调用树中的深度 |
-| `className` | Java 类全名 |
-| `methodName` | 方法名 |
-| `descriptor` | JVM 方法描述符 |
-| `failureType` | 抛出异常时的异常类型 |
-| `failureMessage` | 抛出异常时的异常消息 |
-| `stack` | 仅 `full` 模式下记录的完整 JVM 栈 |
+点击时间轴改变时间游标。点击调用栈层只改变观察层，时间游标保持不动。变量区显示来源快照 ID、采集时间、行号和与游标的时间差。
 
-## 8. 普通回放
+父调用的变量使用不晚于游标的最近一次快照，标为 `Latest previously captured state`。它不是父调用在子调用当前时刻的同步状态；子调用可能修改了父调用持有的对象。未采集时明确显示缺失，不使用未来快照补全。
+
+行快照是在执行到该行时采集，不保证是整行执行完后的状态。循环与递归使用不同的快照 ID、调用 ID 区分。多线程的全局顺序仅代表采集顺序，不表示同时挂起。
+
+跨线程父调用及其祖先显示为 `async origin (causal)`，表示任务来源，不代表当前线程的物理调用栈。旧记录缺少线程 ID 时显示未知，不根据相同线程名合并。
+
+变量树只展开录制 JSON，不加载业务对象或调用 getter、`toString()`。`null`、未采集、对象引用、字段不可访问和采集截断分别显示。只读模式不支持求值、修改目标变量或继续执行。
+
+### 7.3 源码与不完整记录
+
+源码用当前项目解析，历史位置有独立标记。当前记录没有源码指纹，因此即使行号匹配，也不能证明与录制版本相同。缺类、缺方法或行号失效时仍可阅读快照，并显示导航降级说明。
+
+浏览区列出录制截断、损坏行、重复 ID、缺失调用等诊断。v1 记录只有方法轨迹，没有逐行变量快照。调用图最多显示 2000 个调用，时间轴和 ID 跳转仍覆盖全部已加载快照。
+
+## 8. 在线重新发送请求
 
 1. 在录制列表中选择一条记录。
 2. 根据需要填写 `Replay base URL`。
-3. 点击 `Replay`。
+3. 进入 `Online operations`，点击 `Resend HTTP request`。
 4. 阅读副作用警告。
 5. 确认后，插件重新发送 HTTP 请求。
-6. 响应状态码和前 64 KiB 响应体显示在详情区域。
+6. 响应状态码和前 64 KiB 响应体显示在 `Online operations`。
 
 回放时不会发送以下已脱敏请求头：
 
@@ -347,13 +376,13 @@ Set-Cookie
 
 ## 9. 录制并回放调试
 
-这是当前版本的主要调试流程。
+此流程会真实重新执行业务请求。离线阅读历史变量使用第 7 节的只读调试。
 
 1. 在业务代码中设置 IDEA 断点。
 2. 使用 IDEA `Debug` 启动 Spring Boot 应用。
 3. 等待应用启动完成。
 4. 在 ReDebug 中选择一条已有录制。
-5. 点击 `Record + replay`。
+5. 进入 `Online operations`，点击 `Record + resend HTTP request`。
 6. 确认副作用警告。
 7. 插件先通知 Agent 录制下一次请求，再发送回放请求。
 8. 回放请求进入目标业务代码后，IDEA 原生断点应正常命中。
@@ -370,12 +399,20 @@ Set-Cookie
 ```text
 redebug-recordings/
   20260719-210000-123-a1b2c3d4/
+    recording.json
+    calls.jsonl
+    snapshots.jsonl
+    interactions.jsonl
     metadata.properties
     request-headers.properties
     request-body.bin
     trace.jsonl
     failure.txt
 ```
+
+### recording.json / calls.jsonl / snapshots.jsonl
+
+v2 清单保存格式版本、请求响应摘要和截断状态。调用事件包含 `callId`、`parentCallId`、线程 ID 和事件序号；快照包含 `snapshotId`、调用 ID、行号、活动调用引用和冻结变量。`interactions.jsonl` 保存已采集的外部交互；只读浏览不重新执行这些交互。
 
 ### metadata.properties
 
@@ -431,8 +468,7 @@ JSON Lines 格式，每一行是独立方法事件。它适合：
 4. 是否通过 IDEA 的 Java Run/Debug Configuration 启动。
 5. `Inject recorder into Java run/debug configurations` 是否勾选。
 
-`Refresh` 会先读取本地录制目录，再尝试连接 Agent 查询状态。没有运行目标应用时，
-已有录制仍然可以查看，但状态栏会显示 `Agent offline`。
+`Refresh local recordings` 只读取本地目录，不查询 Agent。需要检查在线状态时，进入 `Online operations` 点击 `Check Agent`。目标应用停止后，已有录制仍可只读浏览。
 
 ### Agent 返回 403
 
@@ -501,7 +537,7 @@ com.example.order
 
 ## 12. 副作用与数据安全
 
-回放不是只读操作。以下请求尤其危险：
+`Read-only debug` 的浏览操作只读本地录制数据。`Online operations` 中重新发送请求会真实执行，属于有副作用的操作。以下请求尤其危险：
 
 ```text
 POST
@@ -533,7 +569,7 @@ DELETE
 临时停用：
 
 1. 取消勾选 `Inject recorder into Java run/debug configurations`。
-2. 点击 `Save`。
+2. 点击 `Save settings`。
 3. 重启目标 Spring Boot 应用。
 
 完全卸载：

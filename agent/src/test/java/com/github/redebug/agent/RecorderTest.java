@@ -35,6 +35,7 @@ final class RecorderTest {
         Recorder.line(methodScope, 42, new String[] { "orderId" }, new Object[] { 7 });
         Recorder.methodExit(methodScope, "created", null);
         Recorder.finish(requestScope, new FakeResponse(), null);
+        InstrumentationProbeSupport.awaitPublication();
 
         Path recording;
         try (java.util.stream.Stream<Path> paths = Files.list(temporaryDirectory)) {
@@ -68,6 +69,7 @@ final class RecorderTest {
         long first = DeterministicTime.currentTimeMillis();
         long second = DeterministicTime.currentTimeMillis();
         Recorder.finish(scope, new FakeResponse(), null);
+        InstrumentationProbeSupport.awaitPublication();
 
         Path source = onlyRecording();
         assertTrue(readText(source.resolve("interactions.jsonl")).contains("\"category\":\"TIME\""));
@@ -76,6 +78,7 @@ final class RecorderTest {
         assertEquals(first, DeterministicTime.currentTimeMillis());
         assertEquals(second, DeterministicTime.currentTimeMillis());
         Recorder.finish(replayScope, new FakeResponse(), null);
+        InstrumentationProbeSupport.awaitPublication();
     }
 
     @Test
@@ -91,6 +94,7 @@ final class RecorderTest {
         JdbcCapture.executed(statement, "executeQuery", null, true, null);
         JdbcCapture.resultValue(statement, "name", "Ada");
         Recorder.finish(scope, new FakeResponse(), null);
+        InstrumentationProbeSupport.awaitPublication();
 
         String interactions = readText(onlyRecording().resolve("interactions.jsonl"));
         assertTrue(interactions.contains("select name from customer where id = ?"));
@@ -125,11 +129,48 @@ final class RecorderTest {
     }
 
     private Path onlyRecording() throws IOException {
+        InstrumentationProbeSupport.awaitPublication();
         try (java.util.stream.Stream<Path> paths = Files.list(temporaryDirectory)) {
             return paths.filter(Files::isDirectory)
                 .filter(path -> !path.getFileName().toString().startsWith("."))
                 .findFirst().orElseThrow(AssertionError::new);
         }
+    }
+
+    @Test
+    void freezesMutableObjectsAndReturnValuesBeforeTheyChange() throws Exception {
+        Recorder.initialize(AgentConfig.parse("output64=" + encode(temporaryDirectory.toString())));
+        assertTrue(Recorder.armNext());
+        Recorder.RequestScope request = Recorder.begin(RequestCapture.wrap(new FakeRequest(), 1024));
+        MutableValue value = new MutableValue();
+        Recorder.MethodScope call = Recorder.methodEnter("com.acme.Service", "change", "()V");
+        String[] names = { "value" };
+        Object[] values = { value };
+        Recorder.line(call, 10, names, values);
+        value.count = 2;
+        value.items[0] = 2;
+        Recorder.line(call, 11, names, values);
+        Recorder.methodExit(call, value, null);
+        value.count = 3;
+        value.items[0] = 3;
+        names[0] = "changedName";
+        values[0] = null;
+        Recorder.finish(request, new FakeResponse(), null);
+        java.util.List<String> snapshots = Files.readAllLines(onlyRecording().resolve("snapshots.jsonl"));
+        String first = snapshots.stream().filter(line -> line.contains("\"line\":10,")).findFirst().get();
+        String second = snapshots.stream().filter(line -> line.contains("\"line\":11,")).findFirst().get();
+        assertTrue(first.contains("\"count\":1"), first);
+        assertTrue(first.contains("\"items\":[1]"), first);
+        assertTrue(second.contains("\"count\":2"), second);
+        assertTrue(first.contains("\"name\":\"value\""), first);
+        String calls = readText(onlyRecording().resolve("calls.jsonl"));
+        assertTrue(calls.contains("\"count\":2"), calls);
+        assertFalse(calls.contains("\"count\":3"), calls);
+    }
+
+    public static final class MutableValue {
+        public int count = 1;
+        public int[] items = { 1 };
     }
 
     private static String readText(Path path) throws IOException {

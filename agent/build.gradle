@@ -17,6 +17,8 @@ dependencies {
     compileOnly 'jakarta.servlet:jakarta.servlet-api:6.0.0'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    // Match the framework version used by sample-app for real executor-advice verification.
+    testImplementation 'org.springframework:spring-context:6.1.6'
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -52,4 +54,12 @@ tasks.register('fatAgentJar', Jar) {
 
 tasks.assemble {
     dependsOn tasks.fatAgentJar
+}
+
+tasks.withType(Test).configureEach {
+    dependsOn tasks.fatAgentJar
+    doFirst {
+        systemProperty 'redebug.test.agentJar', tasks.fatAgentJar.archiveFile.get().asFile.absolutePath
+        systemProperty 'redebug.test.classpath', sourceSets.test.runtimeClasspath.asPath
+    }
 }

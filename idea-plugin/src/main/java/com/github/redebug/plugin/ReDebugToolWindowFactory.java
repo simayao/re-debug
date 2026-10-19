@@ -31,16 +31,13 @@ import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Properties;
 import java.util.stream.Stream;
 
 public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAware {
@@ -48,11 +45,12 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
     public void createToolWindowContent(@NotNull Project project, @NotNull ToolWindow toolWindow) {
         ReDebugPanel panel = new ReDebugPanel(project);
         Content content = ContentFactory.getInstance().createContent(panel.root, "", false);
+        content.setDisposer(panel::close);
         toolWindow.getContentManager().addContent(content);
         panel.refresh();
     }
 
-    private static final class ReDebugPanel {
+    static final class ReDebugPanel implements AutoCloseable {
         private final Project project;
         private final RecorderSettings settings;
         private final JPanel root = new JPanel(new BorderLayout(8, 8));
@@ -61,35 +59,46 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         private final JTextField packages = new JTextField();
         private final JTextField baseUrl = new JTextField();
         private final JTextField port = new JTextField();
+        private final JTextField asyncWait = new JTextField();
         private final JComboBox<String> stackMode = new JComboBox<String>(new String[]{"trace", "full"});
-        private final JLabel status = new JLabel("Agent: unknown");
+        private final JLabel status = new JLabel("Offline history browser");
         private final DefaultListModel<RecordingSummary> recordings = new DefaultListModel<RecordingSummary>();
         private final JList<RecordingSummary> recordingList = new JList<RecordingSummary>(recordings);
         private final JTextArea details = new JTextArea();
+        private final JTextArea replayResult = new JTextArea();
         private final CallGraphCanvas graph = new CallGraphCanvas();
-        private final DefaultListModel<FrameSnapshot> frameModel = new DefaultListModel<FrameSnapshot>();
-        private final JList<FrameSnapshot> frameList = new JList<FrameSnapshot>(frameModel);
-        private final DefaultListModel<String> stackModel = new DefaultListModel<String>();
-        private final JList<String> callStack = new JList<String>(stackModel);
-        private final DefaultListModel<CapturedValue> variableModel = new DefaultListModel<CapturedValue>();
-        private final JList<CapturedValue> variables = new JList<CapturedValue>(variableModel);
-        private final RecordingRepository repository = new RecordingRepository();
+        private final HistoryDebugPanel history;
+        private final JPanel online = new JPanel(new BorderLayout());
+        private long refreshVersion;
+        private boolean closed;
+        private final JTabbedPane inspector = new JTabbedPane();
         private final SourceResolver sourceResolver;
-        private RequestTrace currentTrace;
-        private CallNode currentCall;
 
-        private ReDebugPanel(Project project) {
+        ReDebugPanel(Project project) {
             this.project = project;
             this.sourceResolver = new SourceResolver(project);
             this.settings = RecorderSettings.getInstance(project);
+            this.history = new HistoryDebugPanel(sourceResolver, graph::select);
             root.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
-            root.add(createSettings(), BorderLayout.NORTH);
+            JPanel settingsSection = new JPanel(new BorderLayout());
+            JPanel settingsForm = createSettings();
+            settingsForm.setVisible(false);
+            JButton toggleSettings = new JButton("Recorder settings");
+            toggleSettings.addActionListener(event -> {
+                settingsForm.setVisible(!settingsForm.isVisible()); root.revalidate();
+            });
+            settingsSection.add(toggleSettings, BorderLayout.NORTH);
+            settingsSection.add(settingsForm, BorderLayout.CENTER);
+            root.add(settingsSection, BorderLayout.NORTH);
             root.add(createRecordings(), BorderLayout.CENTER);
             root.add(createActions(), BorderLayout.SOUTH);
             loadSettings();
-            graph.setSelectionListener(this::selectCall);
-            frameList.addListSelectionListener(event -> { if (!event.getValueIsAdjusting()) selectFrame(frameList.getSelectedValue()); });
+            graph.setSelectionListener(history::selectCall);
         }
+
+        JPanel component() { return root; }
+        HistoryDebugPanel history() { return history; }
+        @Override public void close() { closed = true; refreshVersion++; history.close(); }
 
         private JPanel createSettings() {
             JPanel panel = new JPanel(new GridBagLayout());
@@ -106,6 +115,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             addRow(panel, constraints, 2, "App packages", packages, new JLabel("comma-separated"));
             addRow(panel, constraints, 3, "Replay base URL", baseUrl, new JLabel("optional"));
             addRow(panel, constraints, 4, "Control port", port, stackMode);
+            addRow(panel, constraints, 5, "Async wait (ms)", asyncWait, new JLabel("after the request completes"));
             return panel;
         }
 
@@ -143,67 +153,58 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             });
             details.setEditable(false);
             details.setLineWrap(false);
-            JTabbedPane inspector = new JTabbedPane();
-            JSplitPane framesAndVariables = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,
-                new JScrollPane(frameList), new JScrollPane(variables));
-            framesAndVariables.setResizeWeight(0.35);
-            JSplitPane history = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
-                new JScrollPane(callStack), framesAndVariables);
-            history.setResizeWeight(0.3);
-            inspector.addTab("History", history);
+            inspector.addTab("Read-only debug", history);
             inspector.addTab("Details", new JScrollPane(details));
-            JSplitPane graphAndInspector = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
-                new JScrollPane(graph), inspector);
-            graphAndInspector.setResizeWeight(0.66);
-            JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,
-                new JScrollPane(recordingList), graphAndInspector);
-            split.setResizeWeight(0.23);
+            replayResult.setEditable(false);
+            JPanel onlineActions = new JPanel(new WrappingFlowLayout());
+            JButton arm = new JButton("Record next request");
+            JButton stop = new JButton("Stop recording");
+            JButton check = new JButton("Check Agent");
+            JButton resend = new JButton("Resend HTTP request");
+            JButton recordResend = new JButton("Record + resend HTTP request");
+            arm.addActionListener(event -> control("arm"));
+            stop.addActionListener(event -> control("disarm"));
+            check.addActionListener(event -> { if (onlineActive() && saveSettings()) updateAgentStatus(); });
+            resend.addActionListener(event -> replay(false));
+            recordResend.addActionListener(event -> replay(true));
+            for (JButton button : new JButton[]{arm, stop, check, resend, recordResend}) onlineActions.add(button);
+            JPanel onlineHeader = new JPanel(new BorderLayout());
+            onlineHeader.add(new JLabel("Online actions execute requests and may change application data."), BorderLayout.NORTH);
+            onlineHeader.add(onlineActions, BorderLayout.CENTER);
+            online.add(onlineHeader, BorderLayout.NORTH);
+            online.add(new JScrollPane(replayResult), BorderLayout.CENTER);
+            inspector.addTab("Online operations", online);
+            JScrollPane graphScroll = new JScrollPane(graph);
+            graphScroll.setPreferredSize(new java.awt.Dimension(800, 160));
+            graphScroll.setMinimumSize(new java.awt.Dimension(100, 70));
+            inspector.setPreferredSize(new java.awt.Dimension(800, 550));
+            JSplitPane graphAndInspector = new JSplitPane(JSplitPane.VERTICAL_SPLIT, graphScroll, inspector);
+            graphAndInspector.setResizeWeight(0.2);
+            JScrollPane recordingScroll = new JScrollPane(recordingList);
+            recordingScroll.setMinimumSize(new java.awt.Dimension(100, 100));
+            recordingScroll.setPreferredSize(new java.awt.Dimension(140, 400));
+            graphAndInspector.setMinimumSize(new java.awt.Dimension(320, 300));
+            JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, recordingScroll, graphAndInspector);
+            split.setResizeWeight(0.15);
+            split.setDividerLocation(140);
             return split;
         }
 
         private JPanel createActions() {
             JPanel panel = new JPanel(new BorderLayout());
-            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-            JButton save = new JButton("Save");
-            JButton arm = new JButton("Record next request");
-            JButton disarm = new JButton("Stop");
-            JButton refresh = new JButton("Refresh");
-            JButton replay = new JButton("Replay");
-            JButton debugReplay = new JButton("Record + replay");
-            JButton previousFrame = new JButton("Previous frame");
-            JButton nextFrame = new JButton("Next frame");
+            JPanel buttons = new JPanel(new WrappingFlowLayout());
+            JButton save = new JButton("Save settings");
+            JButton refresh = new JButton("Refresh local recordings");
             JButton fitGraph = new JButton("Fit graph");
-
             save.addActionListener(event -> saveSettings());
-            arm.addActionListener(event -> control("arm"));
-            disarm.addActionListener(event -> control("disarm"));
             refresh.addActionListener(event -> refresh());
-            replay.addActionListener(event -> replay(false));
-            debugReplay.addActionListener(event -> replay(true));
-            previousFrame.addActionListener(event -> moveFrame(-1));
-            nextFrame.addActionListener(event -> moveFrame(1));
             fitGraph.addActionListener(event -> graph.fit());
-
-            buttons.add(save);
-            buttons.add(arm);
-            buttons.add(disarm);
-            buttons.add(refresh);
-            buttons.add(replay);
-            buttons.add(debugReplay);
-            buttons.add(previousFrame);
-            buttons.add(nextFrame);
-            buttons.add(fitGraph);
-            panel.add(buttons, BorderLayout.CENTER);
-            panel.add(status, BorderLayout.SOUTH);
+            buttons.add(save); buttons.add(refresh); buttons.add(fitGraph);
+            panel.add(buttons, BorderLayout.CENTER); panel.add(status, BorderLayout.SOUTH);
             return panel;
         }
 
-        private void moveFrame(int delta) {
-            if (frameModel.isEmpty()) return;
-            int current = Math.max(0, frameList.getSelectedIndex());
-            frameList.setSelectedIndex(Math.max(0, Math.min(frameModel.size() - 1, current + delta)));
-            frameList.ensureIndexIsVisible(frameList.getSelectedIndex());
-        }
+        private boolean onlineActive() { return inspector.getSelectedComponent() == online; }
 
         private void loadSettings() {
             RecorderSettings.Data data = settings.data();
@@ -212,20 +213,40 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             packages.setText(data.includePackages);
             baseUrl.setText(data.replayBaseUrl);
             port.setText(Integer.toString(data.controlPort));
+            asyncWait.setText(Long.toString(data.asyncWaitMillis));
             stackMode.setSelectedItem(data.stackMode);
         }
 
         private boolean saveSettings() {
             RecorderSettings.Data data = settings.data();
+            int controlPort;
             try {
-                data.controlPort = Integer.parseInt(port.getText().trim());
-                if (data.controlPort < 1 || data.controlPort > 65535) {
+                controlPort = Integer.parseInt(port.getText().trim());
+                if (controlPort < 1 || controlPort > 65535) {
                     throw new NumberFormatException("port out of range");
                 }
             } catch (NumberFormatException exception) {
                 showError("Control port must be between 1 and 65535.");
                 return false;
             }
+            long asyncWaitMillis;
+            try {
+                asyncWaitMillis = Long.parseLong(asyncWait.getText().trim());
+                if (asyncWaitMillis < 100 || asyncWaitMillis > 3_600_000) throw new NumberFormatException("wait out of range");
+            } catch (NumberFormatException exception) {
+                showError("Async wait must be between 100 and 3600000 milliseconds.");
+                return false;
+            }
+            try {
+                if (output.getText().trim().isEmpty()) throw new IllegalArgumentException("Recordings directory is required.");
+                Paths.get(output.getText().trim());
+                if (!baseUrl.getText().trim().isEmpty()) RequestReplayer.validateBaseUrl(baseUrl.getText().trim());
+            } catch (IllegalArgumentException exception) {
+                showError(exception.getMessage());
+                return false;
+            }
+            data.controlPort = controlPort;
+            data.asyncWaitMillis = asyncWaitMillis;
             data.enabled = enabled.isSelected();
             data.outputDirectory = output.getText().trim();
             data.includePackages = packages.getText().trim();
@@ -236,7 +257,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         }
 
         private void control(String action) {
-            if (!saveSettings()) return;
+            if (!onlineActive() || !saveSettings()) return;
             status.setText("Agent: connecting...");
             runAsync(() -> {
                 AgentControlClient client = new AgentControlClient(settings.data());
@@ -247,15 +268,28 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             });
         }
 
-        private void refresh() {
-            if (!saveSettings()) return;
-            Path directory = settings.outputDirectoryPath();
+        void refresh() {
+            final Path directory;
+            try {
+                if (output.getText().trim().isEmpty()) throw new IllegalArgumentException("Recordings directory is required.");
+                directory = Paths.get(com.intellij.openapi.components.PathMacroManager.getInstance(project)
+                    .expandPath(output.getText().trim())).toAbsolutePath();
+            } catch (IllegalArgumentException exception) { showError(exception.getMessage()); return; }
+            long version = ++refreshVersion;
+            RecordingSummary selected = recordingList.getSelectedValue();
             status.setText("Loading recordings...");
             runAsync(() -> loadRecordings(directory), summaries -> {
+                if (version != refreshVersion) return;
                 recordings.clear();
                 for (RecordingSummary summary : summaries) recordings.addElement(summary);
+                int index = 0;
+                if (selected != null) {
+                    for (int i = 0; i < recordings.size(); i++) {
+                        if (recordings.get(i).directory.equals(selected.directory)) { index = i; break; }
+                    }
+                }
+                if (!recordings.isEmpty()) recordingList.setSelectedIndex(index);
                 status.setText(recordings.size() + " recording(s)");
-                updateAgentStatus();
             });
         }
 
@@ -264,13 +298,14 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             if (!Files.isDirectory(root)) return result;
             try (Stream<Path> paths = Files.list(root)) {
                 paths.filter(Files::isDirectory)
+                    .filter(path -> !path.getFileName().toString().startsWith("."))
                     .filter(path -> Files.isRegularFile(path.resolve("metadata.properties"))
                         || Files.isRegularFile(path.resolve("recording.json")))
                     .sorted(Comparator.comparing((Path path) -> path.getFileName().toString()).reversed())
                     .forEach(path -> {
                         try {
                             result.add(RecordingSummary.load(path));
-                        } catch (IOException ignored) {
+                        } catch (IOException | RuntimeException ignored) {
                             // Ignore incomplete or manually edited recordings.
                         }
                     });
@@ -287,95 +322,57 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
 
         private void showSelected() {
             RecordingSummary selected = recordingList.getSelectedValue();
-            if (selected == null) {
-                details.setText("");
-                return;
-            }
-            runAsync(() -> repository.open(selected.directory), trace -> {
-                currentTrace = trace;
+            history.reset();
+            graph.setTrace(new RequestTrace(null, 2, java.util.Collections.emptyMap(), java.util.Collections.emptyMap()));
+            details.setText("");
+            if (selected == null) return;
+            history.open(selected.directory, trace -> {
                 graph.setTrace(trace);
                 details.setText(recordingHeader(selected, trace));
-                if (!trace.roots().isEmpty()) selectCall(trace.roots().get(0));
             });
         }
 
         private static String recordingHeader(RecordingSummary recording, RequestTrace trace) {
             return recording.method() + " " + recording.url() + "\nSchema: v" + trace.schemaVersion
-                + "\nCalls: " + trace.calls.size() + "\nRecorded at: " + recording.metadata.getProperty("started.at", "");
-        }
-
-        private void selectCall(CallNode call) {
-            if (call == null || currentTrace == null) return;
-            currentCall = call;
-            frameModel.clear(); stackModel.clear(); variableModel.clear();
-            List<FrameSnapshot> frames = currentTrace.frames.get(call.callId);
-            if (frames != null) for (FrameSnapshot frame : frames) frameModel.addElement(frame);
-            CallNode cursor = call;
-            while (cursor != null) {
-                stackModel.add(0, cursor.label());
-                cursor = currentTrace.calls.get(cursor.parentCallId);
-            }
-            if (!frameModel.isEmpty()) frameList.setSelectedIndex(0);
-            else status.setText(sourceResolver.navigate(call, -1));
-        }
-
-        private void selectFrame(FrameSnapshot frame) {
-            if (frame == null || currentCall == null) return;
-            variableModel.clear();
-            for (CapturedValue value : frame.variables) variableModel.addElement(value);
-            stackModel.clear();
-            for (Long callId : frame.stack) {
-                CallNode call = currentTrace.calls.get(callId);
-                if (call != null) stackModel.addElement(call.label());
-            }
-            status.setText(sourceResolver.navigate(currentCall, frame.line));
-        }
-
-        private static String recordingDetails(RecordingSummary recording) throws IOException {
-            StringBuilder text = new StringBuilder();
-            Properties properties = recording.metadata;
-            text.append(recording.method()).append(' ').append(recording.url()).append('\n');
-            text.append("Started: ").append(properties.getProperty("started.at", "")).append('\n');
-            text.append("Response: ").append(properties.getProperty("response.status", "")).append('\n');
-            text.append("Duration: ").append(properties.getProperty("duration.nanos", "")).append(" ns\n");
-            text.append("Events: ").append(properties.getProperty("trace.events", "0"));
-            if (Boolean.parseBoolean(properties.getProperty("trace.truncated", "false"))) {
-                text.append(" (truncated)");
-            }
-            text.append("\n\n");
-
-            Path trace = recording.directory.resolve("trace.jsonl");
-            if (!Files.isRegularFile(trace)) return text.toString();
-            int count = 0;
-            try (BufferedReader reader = Files.newBufferedReader(trace, StandardCharsets.UTF_8)) {
-                String line;
-                while ((line = reader.readLine()) != null && count < 5000) {
-                    text.append(line).append('\n');
-                    count++;
-                }
-                if (line != null) text.append("\n[viewer limited to first 5,000 events]");
-            }
-            return text.toString();
+                + "\nCalls: " + trace.calls.size() + "\nRecorded at: " + recording.metadata.getProperty("started.at", "")
+                + "\nResponse: " + recording.metadata.getProperty("response.status", "unknown")
+                + "\nDuration (ns): " + recording.metadata.getProperty("duration.nanos", "unknown")
+                + "\nTrace truncated: " + recording.metadata.getProperty("trace.truncated", "unknown")
+                + "\nTruncation reason: " + recording.metadata.getProperty("trace.truncation.reason", "")
+                + "\nAsync rejected / cancelled / timed out / dropped: "
+                + recording.metadata.getProperty("async.rejected", "0") + " / "
+                + recording.metadata.getProperty("async.cancelled", "0") + " / "
+                + recording.metadata.getProperty("async.timed.out", "0") + " / "
+                + recording.metadata.getProperty("async.dropped", "0")
+                + "\nRequest body truncated: " + recording.metadata.getProperty("request.body.truncated", "unknown");
         }
 
         private void replay(boolean armFirst) {
+            if (!onlineActive()) return;
             RecordingSummary selected = recordingList.getSelectedValue();
             if (selected == null) {
                 showError("Select a recording first.");
                 return;
             }
-            String warning = "This sends " + selected.method() + " " + selected.url()
+            if (!saveSettings()) return;
+            final String replayBase = settings.data().replayBaseUrl;
+            final java.net.URI target;
+            try { target = RequestReplayer.targetUri(selected.url(), replayBase); }
+            catch (IllegalArgumentException exception) { showError(exception.getMessage()); return; }
+            String warning = "This sends " + selected.method() + " " + target
                 + " again and may repeat database or external side effects.";
             if (Messages.showYesNoDialog(project, warning, "Replay Recorded Request",
                 Messages.getWarningIcon()) != Messages.YES) return;
-            if (!saveSettings()) return;
 
             status.setText(armFirst ? "Arming recorder and replaying..." : "Replaying...");
             runAsync(() -> {
+                RequestReplayer.validateRecording(selected);
                 if (armFirst) new AgentControlClient(settings.data()).arm();
-                return RequestReplayer.replay(selected, settings.data().replayBaseUrl);
+                return RequestReplayer.replay(selected, replayBase);
             }, result -> {
-                details.setText(result);
+                replayResult.setText(selected.method() + " " + target + "\n\n" + result);
+                replayResult.setCaretPosition(0);
+                inspector.setSelectedIndex(2);
                 status.setText("Replay completed");
                 if (armFirst) refresh();
             });
@@ -392,9 +389,9 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             ApplicationManager.getApplication().executeOnPooledThread(() -> {
                 try {
                     T result = operation.get();
-                    SwingUtilities.invokeLater(() -> success.accept(result));
+                    SwingUtilities.invokeLater(() -> { if (!closed && !project.isDisposed()) success.accept(result); });
                 } catch (Exception exception) {
-                    SwingUtilities.invokeLater(() -> failure.accept(exception));
+                    SwingUtilities.invokeLater(() -> { if (!closed && !project.isDisposed()) failure.accept(exception); });
                 }
             });
         }

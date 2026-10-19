@@ -44,6 +44,7 @@ final class AgentInjectionSupport {
             + ";maxBodyBytes=" + settings.maxBodyBytes
             + ";maxEvents=" + settings.maxEvents;
         options += ";maxRecordingBytes=" + settings.maxRecordingBytes;
+        options += ";asyncWaitMillis=" + settings.asyncWaitMillis + ";maxAsyncTasks=" + settings.maxAsyncTasks;
         String argument = AGENT_PREFIX + agent.toAbsolutePath() + "=" + options;
         System.err.println("[ReDebug] Injecting agent for " + runConfiguration.getName() + ": " + argument);
         javaParameters.getVMParametersList().add(argument);

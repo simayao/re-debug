@@ -1,111 +1,154 @@
 package com.github.redebug.plugin;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-
-import java.io.BufferedReader;
-import java.io.IOException;
+import com.google.gson.*;
+import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Deque;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.nio.file.*;
+import java.util.*;
 
-/** Version-independent seam for opening historical request recordings. */
+/** Opens local data only; corruption is reported alongside the usable history. */
 final class RecordingRepository {
     RequestTrace open(Path directory) throws IOException {
-        if (Files.isRegularFile(directory.resolve("recording.json"))) return openV2(directory);
-        return openV1(directory);
+        if (!Files.isRegularFile(directory.resolve("recording.json"))) return openV1(directory);
+        JsonObject manifest;
+        try (Reader reader = Files.newBufferedReader(directory.resolve("recording.json"), StandardCharsets.UTF_8)) {
+            manifest = JsonParser.parseReader(reader).getAsJsonObject();
+            JsonElement schema = manifest.get("schemaVersion");
+            if (schema == null || !schema.isJsonPrimitive() || !schema.getAsJsonPrimitive().isNumber()
+                || !"2".equals(schema.getAsString())) {
+                throw new IOException("Unsupported recording schema: " + manifest.get("schemaVersion"));
+            }
+        } catch (RuntimeException exception) { throw new IOException("Invalid recording manifest", exception); }
+        List<String> diagnostics = new Diagnostics();
+        if (manifest.has("truncated") && manifest.get("truncated").getAsBoolean())
+            diagnostics.add("Capture truncated: " + string(manifest, "truncationReason", "unknown"));
+        Path metadata = directory.resolve("metadata.properties");
+        if (Files.isRegularFile(metadata)) {
+            Properties properties = new Properties();
+            try (InputStream input = Files.newInputStream(metadata)) { properties.load(input); }
+            if (Boolean.parseBoolean(properties.getProperty("trace.truncated", "false"))) {
+                diagnostics.add("Capture truncated: " + properties.getProperty("trace.truncation.reason", "unknown"));
+            }
+        }
+        return openV2(directory, diagnostics);
     }
 
-    private RequestTrace openV2(Path directory) throws IOException {
-        Map<Long, CallNode> calls = new LinkedHashMap<Long, CallNode>();
-        readJsonLines(directory.resolve("calls.jsonl"), json -> {
-            long callId = number(json, "callId", 0L);
+    private RequestTrace openV2(Path directory, List<String> diagnostics) throws IOException {
+        Map<Long, CallNode> calls = new LinkedHashMap<>();
+        readJsonLines(directory.resolve("calls.jsonl"), diagnostics, json -> {
+            long callId = number(json, "callId", 0);
             String kind = string(json, "kind", "");
+            if (callId <= 0) throw new IllegalArgumentException("invalid callId");
             if ("CALL_START".equals(kind)) {
-                calls.put(callId, new CallNode(callId, number(json, "parentCallId", 0L),
+                if (calls.containsKey(callId)) { diagnostics.add("Duplicate call ID #" + callId); return; }
+                calls.put(callId, new CallNode(callId, number(json, "parentCallId", 0),
                     string(json, "className", "?"), string(json, "methodName", "?"),
-                    string(json, "descriptor", ""), string(json, "threadName", "")));
-            } else {
+                    string(json, "descriptor", ""), string(json, "threadName", ""),
+                    number(json, "threadId", 0), number(json, "sequence", callId)));
+            } else if ("CALL_END".equals(kind) || "CALL_THROW".equals(kind)) {
                 CallNode call = calls.get(callId);
-                if (call != null) {
-                    call.durationNanos = number(json, "durationNanos", 0L);
-                    call.failed = "CALL_THROW".equals(kind);
-                    call.failureMessage = string(json, "failureMessage", "");
-                }
-            }
+                if (call == null) { diagnostics.add("End event references missing call #" + callId); return; }
+                call.durationNanos = number(json, "durationNanos", 0);
+                call.endSequence = number(json, "sequence", 0);
+                call.failed = "CALL_THROW".equals(kind);
+                call.failureMessage = string(json, "failureMessage", "");
+            } else throw new IllegalArgumentException("unknown call event " + kind);
         });
-        link(calls);
-
-        Map<Long, List<FrameSnapshot>> frames = new LinkedHashMap<Long, List<FrameSnapshot>>();
-        readJsonLines(directory.resolve("snapshots.jsonl"), json -> {
-            long callId = number(json, "callId", 0L);
-            List<Long> stack = new ArrayList<Long>();
+        link(calls, diagnostics);
+        Map<Long, List<FrameSnapshot>> frames = new LinkedHashMap<>();
+        Set<Long> ids = new HashSet<>();
+        readJsonLines(directory.resolve("snapshots.jsonl"), diagnostics, json -> {
+            long callId = number(json, "callId", 0);
+            long snapshotId = number(json, "snapshotId", 0);
+            if (snapshotId <= 0) throw new IllegalArgumentException("invalid snapshotId");
+            List<Long> stack = new ArrayList<>();
             JsonArray stackJson = json.has("stack") ? json.getAsJsonArray("stack") : new JsonArray();
             for (JsonElement element : stackJson) stack.add(element.getAsLong());
-            List<CapturedValue> values = new ArrayList<CapturedValue>();
+            List<CapturedValue> values = new ArrayList<>();
             JsonArray variables = json.has("variables") ? json.getAsJsonArray("variables") : new JsonArray();
             for (JsonElement element : variables) {
                 JsonObject variable = element.getAsJsonObject();
                 values.add(new CapturedValue(string(variable, "name", "?"), variable.get("value")));
             }
-            frames.computeIfAbsent(callId, ignored -> new ArrayList<FrameSnapshot>()).add(
-                new FrameSnapshot(number(json, "snapshotId", 0L), callId,
-                    (int) number(json, "line", -1L), number(json, "offsetNanos", 0L), stack, values));
+            FrameSnapshot frame = new FrameSnapshot(snapshotId, callId,
+                (int) number(json, "line", -1), number(json, "offsetNanos", 0), stack, values);
+            if (!ids.add(snapshotId)) { diagnostics.add("Duplicate snapshot ID #" + snapshotId); return; }
+            if (!calls.containsKey(callId)) diagnostics.add("Snapshot #" + snapshotId + " references missing call #" + callId);
+            for (Long id : stack) if (!calls.containsKey(id)) diagnostics.add("Snapshot #" + snapshotId + " has missing stack call #" + id);
+            frames.computeIfAbsent(callId, ignored -> new ArrayList<>()).add(frame);
         });
-        return new RequestTrace(directory, 2, calls, frames);
+        return new RequestTrace(directory, 2, calls, frames, diagnostics);
     }
 
     private RequestTrace openV1(Path directory) throws IOException {
-        Map<Long, CallNode> calls = new LinkedHashMap<Long, CallNode>();
-        Map<Long, List<FrameSnapshot>> frames = new LinkedHashMap<Long, List<FrameSnapshot>>();
-        Map<Long, Deque<Long>> stacks = new LinkedHashMap<Long, Deque<Long>>();
-        final long[] next = { 1L };
-        readJsonLines(directory.resolve("trace.jsonl"), json -> {
+        List<String> diagnostics = new Diagnostics();
+        diagnostics.add("Legacy v1: method trace only; no recorded line snapshots or variables.");
+        Map<Long, CallNode> calls = new LinkedHashMap<>();
+        Map<Long, Deque<Long>> stacks = new LinkedHashMap<>();
+        final long[] next = {1};
+        readJsonLines(directory.resolve("trace.jsonl"), diagnostics, json -> {
             String kind = string(json, "kind", "");
-            long threadId = number(json, "threadId", 0L);
-            Deque<Long> stack = stacks.computeIfAbsent(threadId, ignored -> new ArrayDeque<Long>());
+            long threadId = number(json, "threadId", 0);
+            Deque<Long> stack = stacks.computeIfAbsent(threadId, ignored -> new ArrayDeque<>());
             if ("ENTER".equals(kind)) {
                 long id = next[0]++;
-                long parent = stack.isEmpty() ? 0L : stack.peekLast();
-                CallNode call = new CallNode(id, parent, string(json, "className", "?"),
+                long parent = stack.isEmpty() ? 0 : stack.peekLast();
+                calls.put(id, new CallNode(id, parent, string(json, "className", "?"),
                     string(json, "methodName", "?"), string(json, "descriptor", ""),
-                    string(json, "threadName", ""));
-                calls.put(id, call); stack.addLast(id);
+                    string(json, "threadName", ""), threadId, id));
+                stack.addLast(id);
             } else if (!stack.isEmpty()) {
                 CallNode call = calls.get(stack.removeLast());
-                call.durationNanos = number(json, "durationNanos", 0L);
+                call.durationNanos = number(json, "durationNanos", 0);
                 call.failed = "THROW".equals(kind);
                 call.failureMessage = string(json, "failureMessage", "");
             }
         });
-        link(calls);
-        return new RequestTrace(directory, 1, calls, frames);
+        link(calls, diagnostics);
+        return new RequestTrace(directory, 1, calls, Map.of(), diagnostics);
     }
 
-    private static void link(Map<Long, CallNode> calls) {
+    private static void link(Map<Long, CallNode> calls, List<String> diagnostics) {
+        // Each node has at most one parent; detect cycles once, then break them for safe graph layout.
+        Set<Long> done = new HashSet<>();
+        Set<Long> broken = new HashSet<>();
+        for (CallNode call : calls.values()) {
+            HistoryIndex.checkCancelled();
+            Set<Long> path = new HashSet<>();
+            CallNode cursor = call;
+            while (cursor != null && !done.contains(cursor.callId)) {
+                if (!path.add(cursor.callId)) {
+                    broken.add(cursor.callId);
+                    diagnostics.add("Cyclic call ancestry at #" + cursor.callId);
+                    break;
+                }
+                cursor = calls.get(cursor.parentCallId);
+            }
+            done.addAll(path);
+        }
         for (CallNode call : calls.values()) {
             CallNode parent = calls.get(call.parentCallId);
-            if (parent != null) parent.children.add(call.callId);
+            if (parent != null && !broken.contains(call.callId)) parent.children.add(call.callId);
+            else if (call.parentCallId != 0 && parent == null) diagnostics.add("Missing parent #" + call.parentCallId + " of call #" + call.callId);
+            if (call.threadId == 0) diagnostics.add("Thread ID unknown for call #" + call.callId);
         }
     }
 
-    private static void readJsonLines(Path path, JsonConsumer consumer) throws IOException {
-        if (!Files.isRegularFile(path)) return;
+    private static void readJsonLines(Path path, List<String> diagnostics, JsonConsumer consumer) throws IOException {
+        if (!Files.isRegularFile(path)) { diagnostics.add("Missing file: " + path.getFileName()); return; }
+        int corrupt = 0;
+        int firstCorrupt = 0;
+        int lineNumber = 0;
         try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
             String line;
             while ((line = reader.readLine()) != null) {
+                HistoryIndex.checkCancelled();
+                lineNumber++;
                 try { consumer.accept(JsonParser.parseString(line).getAsJsonObject()); }
-                catch (RuntimeException ignored) { /* isolate corrupt or partially copied records */ }
+                catch (RuntimeException exception) { if (corrupt++ == 0) firstCorrupt = lineNumber; }
             }
         }
+        if (corrupt > 0) diagnostics.add(path.getFileName() + ": " + corrupt + " corrupt row(s), first at line " + firstCorrupt);
     }
 
     private static long number(JsonObject value, String name, long fallback) {
@@ -113,6 +156,15 @@ final class RecordingRepository {
     }
     private static String string(JsonObject value, String name, String fallback) {
         return value.has(name) && !value.get(name).isJsonNull() ? value.get(name).getAsString() : fallback;
+    }
+    private static final class Diagnostics extends ArrayList<String> {
+        private int omitted;
+        @Override public boolean add(String value) {
+            if (size() < 200) return super.add(value);
+            String summary = "Additional diagnostics omitted: " + ++omitted;
+            if (size() == 200) return super.add(summary);
+            set(200, summary); return true;
+        }
     }
     private interface JsonConsumer { void accept(JsonObject value); }
 }

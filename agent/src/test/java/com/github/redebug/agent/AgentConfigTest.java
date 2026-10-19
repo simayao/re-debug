@@ -4,8 +4,11 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import net.bytebuddy.description.type.TypeDescription;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AgentConfigTest {
     @Test
@@ -31,5 +34,48 @@ final class AgentConfigTest {
     private static String encode(String value) {
         return Base64.getUrlEncoder().withoutPadding()
             .encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void requiresExplicitApplicationPackagesAndHonorsPackageBoundaries() {
+        assertFalse(AgentConfig.parse(null).includes("com.acme.Service"));
+        AgentConfig config = AgentConfig.parse("include64=" + encode("com.acme,com.other."));
+        assertTrue(config.includes("com.acme.Service"));
+        assertTrue(config.includes("com.acme.nested.Service"));
+        assertTrue(config.includes("com.other.Service"));
+        assertFalse(config.includes("com.acmeevil.Service"));
+        assertFalse(config.includes("com.acme.Service$$Proxy"));
+    }
+
+    @Test
+    void neverInstrumentsRuntimeOrInstrumentationLibrariesEvenWhenExplicitlyIncluded() {
+        for (String prefix : new String[] { "java", "javax", "jakarta", "jdk", "sun", "com.sun",
+            "net.bytebuddy", "org.objectweb.asm", "com.github.redebug.agent", "org.junit", "org.gradle" }) {
+            AgentConfig config = AgentConfig.parse("include64=" + encode(prefix));
+            assertFalse(config.includes(prefix + ".Example"), prefix);
+        }
+    }
+
+    @Test
+    void byteBuddyUsesTheSameApplicationClassPolicy() {
+        AgentConfig config = AgentConfig.parse("include64=" + encode("com.acme,java,net.bytebuddy"));
+        ReDebugAgent.ApplicationTypeMatcher matcher = new ReDebugAgent.ApplicationTypeMatcher(config);
+        for (String name : new String[] { "com.acme.Service", "com.acmeevil.Service", "java.util.Example", "net.bytebuddy.Example" }) {
+            TypeDescription type = new TypeDescription.Latent(name, 1, TypeDescription.Generic.OBJECT);
+            assertEquals(config.includes(name), matcher.matches(type), name);
+        }
+    }
+
+    @Test
+    void boundsAsyncWaitAndPendingTaskCount() {
+        AgentConfig defaults = AgentConfig.parse(null);
+        assertEquals(30_000L, defaults.asyncWaitMillis);
+        assertEquals(1024, defaults.maxAsyncTasks);
+        AgentConfig minimum = AgentConfig.parse("asyncWaitMillis=-1;maxAsyncTasks=0");
+        assertEquals(100L, minimum.asyncWaitMillis);
+        assertEquals(1, minimum.maxAsyncTasks);
+        AgentConfig maximum = AgentConfig.parse("asyncWaitMillis=999999999;maxAsyncTasks=999999999");
+        assertEquals(3_600_000L, maximum.asyncWaitMillis);
+        assertEquals(100_000, maximum.maxAsyncTasks);
     }
 }

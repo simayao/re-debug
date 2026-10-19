@@ -9,9 +9,9 @@ public final class DispatcherAdvice {
     @Advice.OnMethodEnter(suppress = Throwable.class)
     public static Recorder.RequestScope enter(
         @Advice.Argument(value = 0, readOnly = false, typing = Assigner.Typing.DYNAMIC) Object request) {
-        RequestCapture capture = RequestCapture.wrap(request, Recorder.maxBodyBytes());
-        request = capture.wrappedRequest();
-        return Recorder.begin(capture);
+        Recorder.RequestScope scope = Recorder.beginRequest(request);
+        request = scope.wrappedRequest(request);
+        return scope;
     }
 
     @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class)

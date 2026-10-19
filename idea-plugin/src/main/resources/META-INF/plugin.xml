@@ -4,7 +4,7 @@
     <vendor email="support@redebug.local">ReDebug</vendor>
 
     <description><![CDATA[
-      Records one Spring MVC request together with its Java method trace and replays the HTTP request.
+      Records a Spring MVC request with line snapshots and frozen variables. Browse history offline in read-only debug, or explicitly resend HTTP requests through separate online actions.
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>

@@ -25,21 +25,34 @@ public final class RequestCapture {
     private final String method;
     private final String url;
     private final Map<String, List<String>> headers;
+    private final boolean metadataTruncated;
 
     private RequestCapture(Object wrappedRequest, BodyBuffer body, String method, String url,
-                           Map<String, List<String>> headers) {
+                           Map<String, List<String>> headers, boolean metadataTruncated) {
         this.wrappedRequest = wrappedRequest;
         this.body = body;
         this.method = method;
         this.url = url;
         this.headers = headers;
+        this.metadataTruncated = metadataTruncated;
     }
 
     public static RequestCapture wrap(Object request, int maxBodyBytes) {
         BodyBuffer body = new BodyBuffer(maxBodyBytes);
         Object wrapped = createWrapper(request, body);
-        return new RequestCapture(wrapped, body, invokeString(request, "getMethod"),
-            requestUrl(request), readHeaders(request));
+        String method = invokeString(request, "getMethod");
+        String url = requestUrl(request);
+        boolean[] truncated = { (method != null && method.length() > 64) || url.length() > 4096 };
+        Map<String, List<String>> headers = readHeaders(request, truncated);
+        return new RequestCapture(wrapped, body, bounded(method, 64), bounded(url, 4096), headers, truncated[0]);
+    }
+
+    RequestCapture freeze(int bodyLimit) {
+        byte[] bytes = body.bytes();
+        BodyBuffer frozen = new BodyBuffer(bodyLimit);
+        frozen.append(bytes, 0, bytes.length);
+        if (body.truncated()) frozen.truncated = true;
+        return new RequestCapture(null, frozen, method, url, headers, metadataTruncated);
     }
 
     public Object wrappedRequest() { return wrappedRequest; }
@@ -47,6 +60,7 @@ public final class RequestCapture {
     String url() { return url; }
     Map<String, List<String>> headers() { return headers; }
     byte[] body() { return body.bytes(); }
+    boolean metadataTruncated() { return metadataTruncated; }
     boolean bodyTruncated() { return body.truncated(); }
 
     private static Object createWrapper(Object request, BodyBuffer body) {
@@ -136,13 +150,16 @@ public final class RequestCapture {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, List<String>> readHeaders(Object request) {
+    private static Map<String, List<String>> readHeaders(Object request, boolean[] truncated) {
         Map<String, List<String>> headers = new LinkedHashMap<String, List<String>>();
         Object namesValue = invoke(request, "getHeaderNames");
         if (!(namesValue instanceof Enumeration)) return headers;
         Enumeration<String> names = (Enumeration<String>) namesValue;
-        while (names.hasMoreElements()) {
+        int remaining = 8192;
+        while (names.hasMoreElements() && remaining > 0 && headers.size() < 100) {
             String name = names.nextElement();
+            if (name == null || name.length() > 256 || name.length() > remaining) { truncated[0] = true; break; }
+            remaining -= name.length();
             if (isSensitive(name)) {
                 headers.put(name, Collections.singletonList("<redacted>"));
                 continue;
@@ -151,11 +168,24 @@ public final class RequestCapture {
             List<String> values = new ArrayList<String>();
             if (valuesValue instanceof Enumeration) {
                 Enumeration<String> enumeration = (Enumeration<String>) valuesValue;
-                while (enumeration.hasMoreElements()) values.add(enumeration.nextElement());
+                while (enumeration.hasMoreElements() && remaining > 0 && values.size() < 100) {
+                    String value = enumeration.nextElement();
+                    if (value != null && value.length() > Math.min(4096, remaining)) truncated[0] = true;
+                    value = bounded(value, Math.min(4096, remaining));
+                    remaining -= value.length() + name.length() + 128;
+                    values.add(value);
+                }
+                if (enumeration.hasMoreElements()) truncated[0] = true;
             }
             headers.put(name, values);
         }
+        if (names.hasMoreElements()) truncated[0] = true;
         return headers;
+    }
+
+    private static String bounded(String value, int length) {
+        if (value == null) return "";
+        return value.length() <= length ? value : value.substring(0, length);
     }
 
     private static boolean isSensitive(String name) {

@@ -3,13 +3,7 @@ package com.github.redebug.agent;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.lang.reflect.Method;
-import java.lang.reflect.Array;
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -27,20 +21,44 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.IdentityHashMap;
-import java.util.Iterator;
 import java.util.UUID;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class Recorder {
-    enum State { IDLE, ARMED, RECORDING }
+    enum State { IDLE, ARMED, RECORDING, WAITING, WRITING, FAILED }
 
     private static final AtomicReference<State> STATE = new AtomicReference<State>(State.IDLE);
     private static final ThreadLocal<Recording> ACTIVE = new ThreadLocal<Recording>();
     private static volatile AgentConfig config;
     private static volatile String lastRecording = "";
     private static volatile Path replaySource;
+    private static volatile String lastError = "";
+    private static final AtomicReference<Recording> CURRENT = new AtomicReference<Recording>();
+    private static final ScheduledThreadPoolExecutor DEADLINES = deadlineExecutor();
+    static final BoundedRecordingWriter WRITER = new BoundedRecordingWriter();
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try { WRITER.shutdown(5000); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        }, "redebug-recording-flush"));
+    }
+
+    private static ScheduledThreadPoolExecutor deadlineExecutor() {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, runnable -> {
+            Thread thread = new Thread(runnable, "redebug-async-deadline");
+            thread.setDaemon(true);
+            return thread;
+        });
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
+    }
 
     private Recorder() {}
 
@@ -53,52 +71,78 @@ public final class Recorder {
         return current == null ? 1024 * 1024 : current.maxBodyBytes;
     }
 
-    static boolean armNext() {
-        replaySource = null;
-        return STATE.compareAndSet(State.IDLE, State.ARMED);
-    }
-
-    static boolean armReplay(Path source) {
-        if (source == null || !Files.isRegularFile(source.resolve("interactions.jsonl"))) return false;
+    static synchronized boolean armNext() {
         if (!STATE.compareAndSet(State.IDLE, State.ARMED)) return false;
-        replaySource = source;
+        replaySource = null;
+        lastError = "";
         return true;
     }
 
-    static void disarm() {
+    static synchronized boolean armReplay(Path source) {
+        if (source == null || !Files.isRegularFile(source.resolve("interactions.jsonl"))) return false;
+        if (!STATE.compareAndSet(State.IDLE, State.ARMED)) return false;
+        replaySource = source;
+        lastError = "";
+        return true;
+    }
+
+    static synchronized void disarm() {
+        if (STATE.compareAndSet(State.FAILED, State.IDLE)) lastError = "";
         STATE.compareAndSet(State.ARMED, State.IDLE);
         replaySource = null;
     }
 
     static String status() {
-        return STATE.get().name().toLowerCase();
+        return STATE.get().name().toLowerCase(java.util.Locale.ROOT);
     }
 
     static String lastRecording() {
         return lastRecording;
     }
 
-    public static RequestScope begin(RequestCapture request) {
+    public static synchronized RequestScope beginRequest(Object request) {
+        if (STATE.get() != State.ARMED) return RequestScope.ignored();
+        int bodyLimit = (int) Math.min(config.maxBodyBytes, config.maxRecordingBytes / 4);
+        return begin(RequestCapture.wrap(request, bodyLimit));
+    }
+
+    public static synchronized RequestScope begin(RequestCapture request) {
         if (!STATE.compareAndSet(State.ARMED, State.RECORDING)) return RequestScope.ignored();
         Path source = replaySource;
         replaySource = null;
         Recording recording = new Recording(request, config, ReplayValues.load(source));
+        CURRENT.set(recording);
         ACTIVE.set(recording);
         return new RequestScope(recording);
     }
 
     public static void finish(RequestScope scope, Object response, Throwable failure) {
         if (scope == null || scope.recording == null) return;
+        Recording recording = scope.recording;
         try {
-            scope.recording.finish(responseStatus(response), failure);
-            scope.recording.requestFinished = true;
-            persistWhenComplete(scope.recording);
-        } catch (Throwable writeFailure) {
-            System.err.println("[ReDebug] Cannot persist recording: " + writeFailure);
+            synchronized (recording) {
+                if (recording.requestFinished) return;
+                recording.finish(responseStatus(response), failure);
+                recording.requestFinished = true;
+                STATE.compareAndSet(State.RECORDING, State.WAITING);
+                if (recording.pendingAsync.get() != 0L) {
+                    recording.deadline = DEADLINES.schedule(() -> expireAsync(recording),
+                        recording.config.asyncWaitMillis, TimeUnit.MILLISECONDS);
+                }
+            }
+            persistWhenComplete(recording);
         } finally {
-            ACTIVE.remove();
-            STATE.set(State.IDLE);
+            if (ACTIVE.get() == recording) ACTIVE.remove();
+            recording.callStacks.remove();
+            recording.lastSnapshots.remove();
         }
+    }
+
+    static String lastError() { return lastError; }
+
+    static long pendingAsync() {
+        Recording recording = CURRENT.get();
+        return recording == null ? 0L : recording.pendingAsync.get();
     }
 
     public static MethodScope methodEnter(String className, String methodName, String descriptor) {
@@ -108,8 +152,22 @@ public final class Recorder {
     public static MethodScope methodEnter(String className, String methodName, String descriptor,
                                           Object receiver, Object[] arguments) {
         Recording recording = ACTIVE.get();
-        if (recording == null) return MethodScope.ignored();
+        if (recording == null || recording.closed) return null;
         return recording.enter(className, methodName, descriptor, receiver, arguments);
+    }
+
+    public static boolean isActive() {
+        Recording recording = ACTIVE.get();
+        return recording != null && !recording.closed;
+    }
+
+    public static boolean isTracing() {
+        Recording recording = ACTIVE.get();
+        return recording != null && !recording.closed && !recording.budgetExhausted;
+    }
+
+    public static boolean isCapturing(MethodScope scope) {
+        return scope != null && !scope.recording.closed && !scope.recording.budgetExhausted;
     }
 
     public static void methodExit(MethodScope scope, Throwable failure) {
@@ -128,46 +186,159 @@ public final class Recorder {
 
     public static AsyncToken captureAsync() {
         Recording recording = ACTIVE.get();
-        if (recording == null) return new AsyncToken(null, 0L);
-        Deque<Long> stack = recording.callStacks.get();
-        recording.pendingAsync.incrementAndGet();
-        return new AsyncToken(recording, stack.isEmpty() ? 0L : stack.peekLast().longValue());
+        if (recording == null) return null;
+        synchronized (recording) {
+            if (recording.closed) return null;
+            if (recording.tokens.size() >= recording.config.maxAsyncTasks) {
+                recording.asyncDropped++;
+                recording.truncate("maxAsyncTasks");
+                return null;
+            }
+            Deque<Long> stack = recording.callStacks.get();
+            AsyncToken token = new AsyncToken(recording, stack.isEmpty() ? 0L : stack.peekLast().longValue());
+            recording.tokens.add(token);
+            recording.pendingAsync.incrementAndGet();
+            return token;
+        }
     }
 
     public static AsyncScope resumeAsync(AsyncToken token) {
         Recording previous = ACTIVE.get();
-        if (token == null || token.recording == null) return new AsyncScope(previous, null);
-        ACTIVE.set(token.recording);
-        Deque<Long> stack = token.recording.callStacks.get();
-        stack.clear();
-        if (token.parentCallId != 0L) stack.addLast(Long.valueOf(token.parentCallId));
-        return new AsyncScope(previous, token.recording);
+        Recording recording = token == null ? null : token.start();
+        if (recording == null) {
+            ACTIVE.remove();
+            return new AsyncScope(previous, null, null, null, null);
+        }
+        synchronized (recording) {
+            if (recording.closed) {
+                ACTIVE.remove();
+                return new AsyncScope(previous, null, null, null, null);
+            }
+            Deque<Long> stack = recording.callStacks.get();
+            Deque<Long> savedStack = new ArrayDeque<Long>(stack);
+            Long savedSnapshot = recording.lastSnapshots.get();
+            stack.clear();
+            if (token.parentCallId != 0L) stack.addLast(Long.valueOf(token.parentCallId));
+            recording.lastSnapshots.remove();
+            ACTIVE.set(recording);
+            return new AsyncScope(previous, recording, savedStack, savedSnapshot, token);
+        }
     }
 
     public static void closeAsync(AsyncScope scope) {
-        if (scope == null) return;
-        if (scope.resumed != null) {
-            scope.resumed.callStacks.remove();
-            scope.resumed.lastSnapshots.remove();
-            scope.resumed.pendingAsync.decrementAndGet();
-            persistWhenComplete(scope.resumed);
+        if (scope == null || !scope.completed.compareAndSet(false, true)) return;
+        try {
+            if (scope.resumed != null) {
+                if (scope.previous == scope.resumed) {
+                    scope.resumed.callStacks.set(scope.savedStack);
+                    if (scope.savedSnapshot == null) scope.resumed.lastSnapshots.remove();
+                    else scope.resumed.lastSnapshots.set(scope.savedSnapshot);
+                } else {
+                    scope.resumed.callStacks.remove();
+                    scope.resumed.lastSnapshots.remove();
+                }
+            }
+        } finally {
+            if (scope.previous == null) ACTIVE.remove(); else ACTIVE.set(scope.previous);
+            if (scope.token != null) settleAsync(scope.token, "completed", false);
         }
-        if (scope.previous == null) ACTIVE.remove(); else ACTIVE.set(scope.previous);
+    }
+
+    public static void rejectAsync(AsyncToken token) { settleAsync(token, "rejected", true); }
+    public static void cancelAsync(AsyncToken token) { settleAsync(token, "cancelled", true); }
+
+    private static void settleAsync(AsyncToken token, String outcome, boolean onlyPending) {
+        if (token == null) return;
+        Recording recording;
+        synchronized (token) {
+            recording = token.recording.get();
+            if (recording == null) return;
+            synchronized (recording) {
+                if (recording.closed || !recording.tokens.contains(token)) return;
+                if ("rejected".equals(outcome) && !token.rejectionReported) {
+                    token.rejectionReported = true;
+                    recording.asyncRejected++;
+                } else if ("cancelled".equals(outcome) && !token.cancellationReported) {
+                    token.cancellationReported = true;
+                    recording.asyncCancelled++;
+                }
+                // Cancelling a running Future does not prove that its body has stopped.
+                if (onlyPending && token.started) return;
+                token.recording.set(null);
+                recording.tokens.remove(token);
+                recording.pendingAsync.decrementAndGet();
+            }
+        }
+        persistWhenComplete(recording);
+    }
+
+    private static void expireAsync(Recording recording) {
+        synchronized (recording) {
+            if (recording.closed || recording.pendingAsync.get() == 0L) return;
+            recording.asyncTimedOut = recording.tokens.size();
+            for (AsyncToken token : recording.tokens) token.recording.set(null);
+            recording.tokens.clear();
+            recording.pendingAsync.set(0L);
+            recording.truncate("asyncTimeout");
+            // Closing while holding the recording monitor prevents late events entering the artifact.
+            recording.closed = true;
+        }
+        persistWhenComplete(recording);
     }
 
     private static void persistWhenComplete(Recording recording) {
         if (!recording.requestFinished || recording.pendingAsync.get() != 0L) return;
         synchronized (recording) {
             if (recording.written || recording.pendingAsync.get() != 0L) return;
+            recording.closed = true;
             recording.written = true;
-            try { lastRecording = RecordingWriter.write(recording).toString(); }
-            catch (Throwable failure) { System.err.println("[ReDebug] Cannot persist recording: " + failure); }
+            recording.request = recording.request.freeze((int) Math.min(recording.config.maxBodyBytes,
+                recording.config.maxRecordingBytes / 4));
+            if (recording.request.bodyTruncated()) recording.truncate("requestBody");
+            if (recording.deadline != null) recording.deadline.cancel(false);
+            STATE.compareAndSet(State.WAITING, State.WRITING);
+        }
+        if (!WRITER.submit(() -> persist(recording))) {
+            releasePayload(recording);
+            persistenceFailed(recording, new IOException("Recording writer queue is full or stopped"));
+        }
+    }
+
+    private static void persist(Recording recording) {
+        try {
+            lastRecording = RecordingWriter.write(recording).toString();
+            releasePayload(recording);
+            CURRENT.compareAndSet(recording, null);
+            STATE.compareAndSet(State.WRITING, State.IDLE);
+        } catch (Throwable failure) {
+            releasePayload(recording);
+            persistenceFailed(recording, failure);
+        }
+    }
+
+    private static void persistenceFailed(Recording recording, Throwable failure) {
+        lastError = failure.toString();
+        CURRENT.compareAndSet(recording, null);
+        STATE.compareAndSet(State.WRITING, State.FAILED);
+        System.err.println("[ReDebug] Cannot persist recording: " + failure);
+    }
+
+    private static void releasePayload(Recording recording) {
+        synchronized (recording) {
+            recording.events.clear();
+            recording.snapshots.clear();
+            recording.interactions.clear();
+            recording.request = null;
+            recording.failureDetails = null;
+            recording.failureType = "";
+            recording.failureMessage = "";
+            recording.replayValues = ReplayValues.load(null);
         }
     }
 
     static String timeValue(String source, String actualValue) {
         Recording recording = ACTIVE.get();
-        if (recording == null) return actualValue;
+        if (recording == null || recording.closed) return actualValue;
         String value = recording.replayValues.next(source, actualValue);
         Map<String, String> fields = new LinkedHashMap<String, String>();
         fields.put("source", source);
@@ -215,24 +386,46 @@ public final class Recorder {
             this.recording = recording;
         }
 
+        public Object wrappedRequest(Object original) {
+            return recording == null ? original : recording.request.wrappedRequest();
+        }
+
         static RequestScope ignored() {
             return new RequestScope(null);
         }
     }
 
     public static final class AsyncToken {
-        private final Recording recording;
+        private final AtomicReference<Recording> recording;
         private final long parentCallId;
+        private boolean started;
+        private boolean cancellationReported;
+        private boolean rejectionReported;
+
         private AsyncToken(Recording recording, long parentCallId) {
-            this.recording = recording; this.parentCallId = parentCallId;
+            this.recording = new AtomicReference<Recording>(recording);
+            this.parentCallId = parentCallId;
+        }
+
+        private synchronized Recording start() {
+            if (started) return null;
+            started = true;
+            return recording.get();
         }
     }
 
     public static final class AsyncScope {
         private final Recording previous;
         private final Recording resumed;
-        private AsyncScope(Recording previous, Recording resumed) {
+        private final Deque<Long> savedStack;
+        private final Long savedSnapshot;
+        private final AsyncToken token;
+        private final AtomicBoolean completed = new AtomicBoolean();
+
+        private AsyncScope(Recording previous, Recording resumed, Deque<Long> savedStack,
+                           Long savedSnapshot, AsyncToken token) {
             this.previous = previous; this.resumed = resumed;
+            this.savedStack = savedStack; this.savedSnapshot = savedSnapshot; this.token = token;
         }
     }
 
@@ -259,56 +452,91 @@ public final class Recorder {
             this.descriptor = descriptor;
         }
 
-        static MethodScope ignored() {
-            return new MethodScope(null, 0L, 0, 0L, 0L, "", "", "");
-        }
     }
 
     static final class Recording {
         final String id = UUID.randomUUID().toString();
         final long startedEpochMillis = System.currentTimeMillis();
         final long startedNanos = System.nanoTime();
-        final RequestCapture request;
+        RequestCapture request;
         final AgentConfig config;
-        final List<TraceEvent> events = new ArrayList<TraceEvent>();
-        final List<SnapshotEvent> snapshots = new ArrayList<SnapshotEvent>();
+        final List<String> events = new ArrayList<String>();
+        final List<String> snapshots = new ArrayList<String>();
         final List<String> interactions = new ArrayList<String>();
-        final ReplayValues replayValues;
+        ReplayValues replayValues;
         final AtomicLong sequence = new AtomicLong();
         final AtomicLong pendingAsync = new AtomicLong();
         volatile boolean requestFinished;
         boolean written;
+        volatile boolean closed;
+        ScheduledFuture<?> deadline;
+        final Set<AsyncToken> tokens = new LinkedHashSet<AsyncToken>();
+        long asyncRejected;
+        long asyncCancelled;
+        long asyncTimedOut;
+        long asyncDropped;
         final ThreadLocal<Deque<Long>> callStacks = new ThreadLocal<Deque<Long>>() {
             @Override protected Deque<Long> initialValue() { return new ArrayDeque<Long>(); }
         };
         final ThreadLocal<Long> lastSnapshots = new ThreadLocal<Long>();
         boolean overflow;
         String truncationReason = "";
-        long estimatedBytes;
+        long encodedBytes;
+        int capturedEvents;
+        volatile boolean budgetExhausted;
+        // Reserve bounded request body separately and 256 KiB for request metadata and failure details.
+        long eventByteLimit() {
+            return config.maxRecordingBytes - Math.min(config.maxBodyBytes, config.maxRecordingBytes / 4) - 256 * 1024;
+        }
+
+        boolean admit(String json, int copies) {
+            if (!canCapture()) return false;
+            long bytes = (json.getBytes(StandardCharsets.UTF_8).length + 1L) * copies;
+            if (bytes > eventByteLimit() - encodedBytes) {
+                budgetExhausted = true;
+                truncate("maxRecordingBytes");
+                return false;
+            }
+            capturedEvents++;
+            encodedBytes += bytes;
+            return true;
+        }
+
+        boolean canCapture() {
+            if (closed || budgetExhausted) return false;
+            if (capturedEvents >= config.maxEvents) {
+                budgetExhausted = true;
+                truncate("maxEvents");
+                return false;
+            }
+            return true;
+        }
         long durationNanos;
         int responseStatus = -1;
-        Throwable failure;
+        String failureType = "";
+        String failureMessage = "";
+        String failureDetails;
 
         Recording(RequestCapture request, AgentConfig config, ReplayValues replayValues) {
             this.request = request;
             this.config = config;
             this.replayValues = replayValues;
+            if (request.metadataTruncated()) truncate("requestMetadata");
         }
 
         synchronized MethodScope enter(String className, String methodName, String descriptor,
                           Object receiver, Object[] arguments) {
+            if (!canCapture()) return null;
             Deque<Long> callStack = callStacks.get();
             int currentDepth = callStack.size();
             long now = System.nanoTime();
             long callId = sequence.incrementAndGet();
             long parentCallId = callStack.isEmpty() ? 0L : callStack.peekLast().longValue();
             callStack.addLast(callId);
-            if (events.size() < config.maxEvents) {
-                events.add(TraceEvent.enter(callId, now - startedNanos, currentDepth,
-                    callId, parentCallId, className, methodName, descriptor, stack(config)));
-            } else {
-                overflow = true; truncationReason = "maxEvents";
-            }
+            String event = RecordingWriter.toJson(TraceEvent.enter(callId, now - startedNanos, currentDepth,
+                callId, parentCallId, className, methodName, descriptor, stack(config)));
+            if (!admit(event, 2)) { callStack.removeLast(); return null; }
+            events.add(event);
             MethodScope scope = new MethodScope(this, now, currentDepth, callId, parentCallId,
                 className, methodName, descriptor);
             List<String> names = new ArrayList<String>();
@@ -327,48 +555,61 @@ public final class Recorder {
             if (!callStack.isEmpty() && callStack.peekLast().longValue() == scope.callId) {
                 callStack.removeLast();
             }
-            if (events.size() >= config.maxEvents) {
-                overflow = true; truncationReason = "maxEvents";
-                return;
-            }
+            if (!canCapture()) return;
             long now = System.nanoTime();
-            events.add(TraceEvent.exit(sequence.incrementAndGet(), now - startedNanos,
+            String event = RecordingWriter.toJson(TraceEvent.exit(sequence.incrementAndGet(), now - startedNanos,
                 scope.depth, scope.callId, scope.parentCallId, scope.className, scope.methodName,
                 scope.descriptor, now - scope.startedNanos, returnValue, throwable));
+            if (admit(event, 2)) events.add(event);
         }
 
         synchronized void snapshot(MethodScope scope, int line, String[] names, Object[] values) {
-            if (events.size() + snapshots.size() >= config.maxEvents) {
-                overflow = true; truncationReason = "maxEvents";
-                return;
-            }
-            long estimate = 256L + (names == null ? 0L : names.length * 128L);
-            if (estimatedBytes + estimate > config.maxRecordingBytes) {
-                overflow = true; truncationReason = "maxRecordingBytes"; return;
-            }
-            estimatedBytes += estimate;
+            if (!canCapture()) return;
             long snapshotId = sequence.incrementAndGet();
-            snapshots.add(new SnapshotEvent(snapshotId, scope.callId, line,
+            String event = RecordingWriter.snapshotJson(new SnapshotEvent(snapshotId, scope.callId, line,
                 System.nanoTime() - startedNanos, new ArrayList<Long>(callStacks.get()), names, values));
-            lastSnapshots.set(Long.valueOf(snapshotId));
+            if (admit(event, 1)) {
+                snapshots.add(event);
+                lastSnapshots.set(Long.valueOf(snapshotId));
+            }
         }
 
         void finish(int status, Throwable throwable) {
             durationNanos = System.nanoTime() - startedNanos;
             responseStatus = status;
-            failure = throwable;
+            if (throwable != null) {
+                failureType = throwable.getClass().getName();
+                failureMessage = limit(throwable.getMessage());
+                failureDetails = RecordingWriter.failureSummary(throwable);
+            }
+            if (request.bodyTruncated() || request.body().length > Math.min(config.maxBodyBytes, config.maxRecordingBytes / 4)) truncate("requestBody");
+            if (throwable != null && (throwable.getStackTrace().length > 64
+                || (throwable.getMessage() != null && throwable.getMessage().length() > 4096))) truncate("failureDetails");
         }
 
         synchronized void interaction(String kind, Map<String, String> fields) {
-            if (events.size() + interactions.size() >= config.maxEvents) {
-                overflow = true; truncationReason = "maxEvents";
-                return;
+            if (!canCapture()) return;
+            if (fields.size() > 100) truncate("interactionFields");
+            int inspected = 0;
+            for (Map.Entry<String, String> field : fields.entrySet()) {
+                if (inspected++ >= 100) break;
+                if ((field.getKey() != null && field.getKey().length() > 4096)
+                    || (field.getValue() != null && field.getValue().length() > 4096)) {
+                    truncate("interactionFields"); break;
+                }
             }
             Deque<Long> stack = callStacks.get();
             long callId = stack.isEmpty() ? 0L : stack.peekLast().longValue();
             Long snapshot = lastSnapshots.get();
-            interactions.add(RecordingWriter.interactionJson(sequence.incrementAndGet(),
-                System.nanoTime() - startedNanos, callId, snapshot == null ? 0L : snapshot.longValue(), kind, fields));
+            String event = RecordingWriter.interactionJson(sequence.incrementAndGet(),
+                System.nanoTime() - startedNanos, callId, snapshot == null ? 0L : snapshot.longValue(), kind, fields);
+            if (admit(event, 1)) interactions.add(event);
+        }
+
+        void truncate(String reason) {
+            overflow = true;
+            if (truncationReason.isEmpty()) truncationReason = reason;
+            else if (!truncationReason.contains(reason)) truncationReason += "," + reason;
         }
 
         private static List<String> stack(AgentConfig config) {
@@ -400,7 +641,7 @@ public final class Recorder {
         final String descriptor;
         final String failureType;
         final String failureMessage;
-        final Object returnValue;
+        final String returnValue;
         final List<String> stack;
 
         private TraceEvent(long sequence, String kind, long offsetNanos, long durationNanos,
@@ -413,7 +654,7 @@ public final class Recorder {
             this.offsetNanos = offsetNanos;
             this.durationNanos = durationNanos;
             this.threadId = thread.getId();
-            this.threadName = thread.getName();
+            this.threadName = limit(thread.getName());
             this.depth = depth;
             this.callId = callId;
             this.parentCallId = parentCallId;
@@ -421,8 +662,8 @@ public final class Recorder {
             this.methodName = methodName;
             this.descriptor = descriptor;
             this.failureType = failure == null ? "" : failure.getClass().getName();
-            this.failureMessage = failure == null || failure.getMessage() == null ? "" : failure.getMessage();
-            this.returnValue = returnValue;
+            this.failureMessage = failure == null || failure.getMessage() == null ? "" : limit(failure.getMessage());
+            this.returnValue = returnValue == null ? null : CapturedValueSnapshot.capture(returnValue);
             this.stack = stack;
         }
 
@@ -451,7 +692,7 @@ public final class Recorder {
         final long offsetNanos;
         final List<Long> stack;
         final String[] names;
-        final Object[] values;
+        final String[] values;
 
         SnapshotEvent(long snapshotId, long callId, int line, long offsetNanos,
                       List<Long> stack, String[] names, Object[] values) {
@@ -460,8 +701,21 @@ public final class Recorder {
             this.line = line;
             this.offsetNanos = offsetNanos;
             this.stack = stack;
-            this.names = names == null ? new String[0] : names;
-            this.values = values == null ? new Object[0] : values;
+            int count = Math.min(100, Math.min(names == null ? 0 : names.length, values == null ? 0 : values.length));
+            boolean variablesTruncated = names != null && values != null && Math.min(names.length, values.length) > count;
+            this.names = new String[count + (variablesTruncated ? 1 : 0)];
+            this.values = new String[this.names.length];
+            int remaining = 256 * 1024;
+            for (int i = 0; i < count; i++) {
+                this.names[i] = names[i] == null ? "?" : names[i].substring(0, Math.min(256, names[i].length()));
+                this.values[i] = remaining < 64 ? "{\"truncated\":true}"
+                    : CapturedValueSnapshot.capture(values[i], remaining / 3);
+                remaining -= this.values[i].getBytes(StandardCharsets.UTF_8).length;
+            }
+            if (variablesTruncated) {
+                this.names[count] = "<remaining variables>";
+                this.values[count] = "{\"type\":\"<capture limit>\",\"truncated\":true}";
+            }
         }
     }
 
@@ -476,20 +730,36 @@ public final class Recorder {
             Path destination = recording.config.outputDirectory.resolve(directoryName);
             Files.createDirectories(temporary);
 
-            writeManifest(temporary.resolve("recording.json"), recording);
-            writeMetadata(temporary.resolve("metadata.properties"), recording);
-            writeHeaders(temporary.resolve("request-headers.properties"), recording.request.headers());
-            Files.write(temporary.resolve("request-body.bin"), recording.request.body());
-            writeEvents(temporary.resolve("trace.jsonl"), recording.events);
-            writeEvents(temporary.resolve("calls.jsonl"), recording.events);
-            writeSnapshots(temporary.resolve("snapshots.jsonl"), recording.snapshots);
-            writeLines(temporary.resolve("interactions.jsonl"), recording.interactions);
-            if (recording.failure != null) writeFailure(temporary.resolve("failure.txt"), recording.failure);
-
             try {
-                return Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException ignored) {
-                return Files.move(temporary, destination);
+                writeManifest(temporary.resolve("recording.json"), recording);
+                writeMetadata(temporary.resolve("metadata.properties"), recording);
+                writeHeaders(temporary.resolve("request-headers.properties"), recording.request.headers());
+                byte[] body = recording.request.body();
+                int bodyLimit = (int) Math.min(recording.config.maxBodyBytes, recording.config.maxRecordingBytes / 4);
+                Files.write(temporary.resolve("request-body.bin"), java.util.Arrays.copyOf(body, Math.min(body.length, bodyLimit)));
+                writeLines(temporary.resolve("trace.jsonl"), recording.events);
+                writeLines(temporary.resolve("calls.jsonl"), recording.events);
+                writeLines(temporary.resolve("snapshots.jsonl"), recording.snapshots);
+                writeLines(temporary.resolve("interactions.jsonl"), recording.interactions);
+                if (recording.failureDetails != null) Files.write(temporary.resolve("failure.txt"), recording.failureDetails.getBytes(StandardCharsets.UTF_8));
+
+                long totalBytes = 0;
+                try (java.util.stream.Stream<Path> files = Files.list(temporary)) {
+                    for (Path file : (Iterable<Path>) files::iterator) totalBytes += Files.size(file);
+                }
+                if (totalBytes > recording.config.maxRecordingBytes) throw new IOException("Recording exceeds maxRecordingBytes");
+                try {
+                    return Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException ignored) {
+                    return Files.move(temporary, destination);
+                }
+            } catch (IOException | RuntimeException failure) {
+                try (java.util.stream.Stream<Path> files = Files.list(temporary)) {
+                    for (Path file : (Iterable<Path>) files::iterator) Files.deleteIfExists(file);
+                } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+                try { Files.deleteIfExists(temporary); }
+                catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+                throw failure;
             }
         }
 
@@ -508,12 +778,21 @@ public final class Recorder {
             append(json, "calls", recording.events.size()).append(',');
             append(json, "snapshots", recording.snapshots.size()).append(',');
             append(json, "interactions", recording.interactions.size()).append("},");
+            append(json, "encodedEventBytes", recording.encodedBytes).append(',');
+            append(json, "capturedEvents", recording.capturedEvents).append(',');
             json.append("\"truncated\":").append(recording.overflow).append(',');
             append(json, "truncationReason", recording.truncationReason).append(',');
             json.append("\"agentConfig\":{");
             append(json, "maxEvents", recording.config.maxEvents).append(',');
             append(json, "maxRecordingBytes", recording.config.maxRecordingBytes).append(',');
-            append(json, "stackMode", recording.config.stackMode.name().toLowerCase()).append("},");
+            append(json, "stackMode", recording.config.stackMode.name().toLowerCase()).append(',');
+            append(json, "asyncWaitMillis", recording.config.asyncWaitMillis).append(',');
+            append(json, "maxAsyncTasks", recording.config.maxAsyncTasks).append("},");
+            json.append("\"async\":{");
+            append(json, "rejected", recording.asyncRejected).append(',');
+            append(json, "cancelled", recording.asyncCancelled).append(',');
+            append(json, "timedOut", recording.asyncTimedOut).append(',');
+            append(json, "dropped", recording.asyncDropped).append("},");
             json.append("\"files\":{\"calls\":\"calls.jsonl\",\"snapshots\":\"snapshots.jsonl\",\"interactions\":\"interactions.jsonl\"}");
             json.append('}');
             Files.write(path, Collections.singletonList(json.toString()), StandardCharsets.UTF_8);
@@ -525,18 +804,23 @@ public final class Recorder {
             properties.setProperty("id", recording.id);
             properties.setProperty("started.at", Instant.ofEpochMilli(recording.startedEpochMillis).toString());
             properties.setProperty("duration.nanos", Long.toString(recording.durationNanos));
+            properties.setProperty("request.metadata.truncated", Boolean.toString(recording.request.metadataTruncated()));
             properties.setProperty("request.method", recording.request.method());
             properties.setProperty("request.url", recording.request.url());
-            properties.setProperty("request.body.truncated", Boolean.toString(recording.request.bodyTruncated()));
+            properties.setProperty("request.body.truncated", Boolean.toString(recording.request.bodyTruncated() || recording.request.body().length > Math.min(recording.config.maxBodyBytes, recording.config.maxRecordingBytes / 4)));
             properties.setProperty("response.status", Integer.toString(recording.responseStatus));
             properties.setProperty("trace.events", Integer.toString(recording.events.size()));
             properties.setProperty("trace.truncated", Boolean.toString(recording.overflow));
+            properties.setProperty("trace.truncation.reason", recording.truncationReason);
+            properties.setProperty("async.rejected", Long.toString(recording.asyncRejected));
+            properties.setProperty("async.cancelled", Long.toString(recording.asyncCancelled));
+            properties.setProperty("async.timed.out", Long.toString(recording.asyncTimedOut));
+            properties.setProperty("async.dropped", Long.toString(recording.asyncDropped));
             properties.setProperty("trace.stack.mode", recording.config.stackMode.name().toLowerCase());
             properties.setProperty("interaction.events", Integer.toString(recording.interactions.size()));
-            if (recording.failure != null) {
-                properties.setProperty("failure.type", recording.failure.getClass().getName());
-                properties.setProperty("failure.message",
-                    recording.failure.getMessage() == null ? "" : recording.failure.getMessage());
+            if (recording.failureDetails != null) {
+                properties.setProperty("failure.type", recording.failureType);
+                properties.setProperty("failure.message", recording.failureMessage);
             }
             try (OutputStream output = Files.newOutputStream(path)) {
                 properties.store(output, "ReDebug request recording");
@@ -562,52 +846,38 @@ public final class Recorder {
             }
         }
 
-        private static void writeEvents(Path path, List<TraceEvent> events) throws IOException {
-            try (BufferedWriter writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
-                for (TraceEvent event : events) {
-                    writer.write(toJson(event));
-                    writer.newLine();
-                }
-            }
-        }
-
         private static void writeLines(Path path, List<String> lines) throws IOException {
             try (BufferedWriter writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
                 for (String line : lines) {
                     writer.write(line);
-                    writer.newLine();
+                    writer.write('\n');
                 }
             }
         }
 
-        private static void writeSnapshots(Path path, List<SnapshotEvent> snapshots) throws IOException {
-            try (BufferedWriter writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
-                for (SnapshotEvent event : snapshots) {
-                    StringBuilder json = new StringBuilder(512).append('{');
-                    append(json, "snapshotId", event.snapshotId).append(',');
-                    append(json, "callId", event.callId).append(',');
-                    append(json, "line", event.line).append(',');
-                    append(json, "offsetNanos", event.offsetNanos).append(',');
-                    json.append("\"stack\":[");
-                    for (int i = 0; i < event.stack.size(); i++) {
-                        if (i > 0) json.append(',');
-                        json.append(event.stack.get(i));
-                    }
-                    json.append("],\"variables\":[");
-                    int count = Math.min(event.names.length, event.values.length);
-                    for (int i = 0; i < count; i++) {
-                        if (i > 0) json.append(',');
-                        json.append('{');
-                        append(json, "name", event.names[i]).append(',');
-                        json.append("\"value\":");
-                        CapturedValueJson.append(json, event.values[i]);
-                        json.append('}');
-                    }
-                    json.append("]}");
-                    writer.write(json.toString());
-                    writer.newLine();
-                }
+        static String snapshotJson(SnapshotEvent event) {
+            StringBuilder json = new StringBuilder(512).append('{');
+            append(json, "snapshotId", event.snapshotId).append(',');
+            append(json, "callId", event.callId).append(',');
+            append(json, "line", event.line).append(',');
+            append(json, "offsetNanos", event.offsetNanos).append(',');
+            json.append("\"stack\":[");
+            for (int i = 0; i < event.stack.size(); i++) {
+                if (i > 0) json.append(',');
+                json.append(event.stack.get(i));
             }
+            json.append("],\"variables\":[");
+            int count = Math.min(event.names.length, event.values.length);
+            for (int i = 0; i < count; i++) {
+                if (i > 0) json.append(',');
+                json.append('{');
+                append(json, "name", event.names[i]).append(',');
+                json.append("\"value\":");
+                json.append(event.values[i]);
+                json.append('}');
+            }
+            json.append("]}");
+            return json.toString();
         }
 
         static String interactionJson(long sequence, long offsetNanos, long callId, long snapshotId, String kind,
@@ -618,11 +888,13 @@ public final class Recorder {
             append(json, "callId", callId).append(',');
             append(json, "snapshotId", snapshotId).append(',');
             append(json, "category", kind);
+            int fieldCount = 0;
             for (Map.Entry<String, String> field : fields.entrySet()) {
+                if (fieldCount++ >= 100) break;
                 json.append(',');
                 String name = field.getKey();
                 if (name.startsWith("parameter.")) name = name.substring("parameter.".length());
-                append(json, name, field.getValue());
+                append(json, limit(name), limit(field.getValue()));
             }
             return json.append('}').toString();
         }
@@ -644,7 +916,7 @@ public final class Recorder {
             append(json, "descriptor", event.descriptor);
             if (event.returnValue != null) {
                 json.append(",\"returnValue\":");
-                CapturedValueJson.append(json, event.returnValue);
+                json.append(event.returnValue);
             }
             if (!event.failureType.isEmpty()) {
                 json.append(',');
@@ -693,99 +965,15 @@ public final class Recorder {
             return target.append('"');
         }
 
-        private static void writeFailure(Path path, Throwable failure) throws IOException {
-            StringWriter buffer = new StringWriter();
-            failure.printStackTrace(new PrintWriter(buffer));
-            try (BufferedWriter writer = new BufferedWriter(
-                new OutputStreamWriter(Files.newOutputStream(path), StandardCharsets.UTF_8))) {
-                writer.write(buffer.toString());
+        static String failureSummary(Throwable failure) {
+            StringBuilder buffer = new StringBuilder();
+            buffer.append(failure.getClass().getName()).append(": ").append(limit(failure.getMessage())).append('\n');
+            StackTraceElement[] frames = failure.getStackTrace();
+            for (int i = 0; i < Math.min(64, frames.length) && buffer.length() < 16384; i++) {
+                buffer.append("\tat ").append(limit(frames[i].toString())).append('\n');
             }
-        }
-    }
-
-    static final class CapturedValueJson {
-        private static final int MAX_DEPTH = 3;
-        private static final int MAX_ITEMS = 50;
-
-        private CapturedValueJson() {}
-
-        static void append(StringBuilder json, Object value) {
-            append(json, value, 0, new IdentityHashMap<Object, Integer>());
-        }
-
-        private static void append(StringBuilder json, Object value, int depth,
-                                   IdentityHashMap<Object, Integer> seen) {
-            if (value == null) { json.append("null"); return; }
-            if (value instanceof Boolean || value instanceof Byte || value instanceof Short
-                || value instanceof Integer || value instanceof Long || value instanceof Float
-                || value instanceof Double) { json.append(String.valueOf(value)); return; }
-            if (value instanceof Character || value instanceof CharSequence || value instanceof Enum<?>) {
-                RecordingWriter.quote(json, limit(String.valueOf(value)));
-                return;
-            }
-            Integer existing = seen.get(value);
-            if (existing != null) {
-                json.append("{\"ref\":").append(existing.intValue()).append('}');
-                return;
-            }
-            int objectId = seen.size() + 1;
-            seen.put(value, Integer.valueOf(objectId));
-            json.append('{');
-            RecordingWriter.append(json, "type", value.getClass().getName()).append(',');
-            RecordingWriter.append(json, "objectId", objectId);
-            if (depth >= MAX_DEPTH) { json.append(",\"truncated\":true}"); return; }
-
-            if (value.getClass().isArray()) {
-                json.append(",\"items\":[");
-                int length = Array.getLength(value);
-                int count = Math.min(length, MAX_ITEMS);
-                for (int i = 0; i < count; i++) {
-                    if (i > 0) json.append(',');
-                    append(json, Array.get(value, i), depth + 1, seen);
-                }
-                json.append(']');
-                if (length > count) json.append(",\"truncated\":true");
-            } else if (value instanceof Iterable<?>) {
-                json.append(",\"items\":[");
-                Iterator<?> iterator = ((Iterable<?>) value).iterator();
-                int count = 0;
-                while (iterator.hasNext() && count < MAX_ITEMS) {
-                    if (count++ > 0) json.append(',');
-                    append(json, iterator.next(), depth + 1, seen);
-                }
-                json.append(']');
-                if (iterator.hasNext()) json.append(",\"truncated\":true");
-            } else {
-                json.append(",\"fields\":{");
-                boolean first = true;
-                int count = 0;
-                for (Class<?> type = value.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
-                    for (Field field : type.getDeclaredFields()) {
-                        if (Modifier.isStatic(field.getModifiers()) || count >= MAX_ITEMS) continue;
-                        if (!first) json.append(',');
-                        first = false;
-                        count++;
-                        RecordingWriter.quote(json, field.getName()).append(':');
-                        if (sensitive(field.getName())) { RecordingWriter.quote(json, "<redacted>"); continue; }
-                        try {
-                            if (!field.isAccessible()) field.setAccessible(true);
-                            append(json, field.get(value), depth + 1, seen);
-                        } catch (Throwable inaccessible) {
-                            RecordingWriter.quote(json, "<inaccessible>");
-                        }
-                    }
-                }
-                json.append('}');
-                if (count >= MAX_ITEMS) json.append(",\"truncated\":true");
-            }
-            json.append('}');
-        }
-
-        private static boolean sensitive(String name) {
-            String lower = name.toLowerCase(java.util.Locale.ROOT);
-            return lower.contains("password") || lower.contains("secret") || lower.contains("token")
-                || lower.contains("authorization") || lower.contains("cookie")
-                || lower.contains("credential");
+            if (frames.length > 64 || buffer.length() >= 16384) buffer.append("<truncated>\n");
+            return buffer.toString();
         }
     }
 

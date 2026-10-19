@@ -3,6 +3,12 @@ package com.github.redebug.plugin;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -28,6 +34,7 @@ final class RequestReplayer {
     private RequestReplayer() {}
 
     static String replay(RecordingSummary recording, String baseUrl) throws IOException, InterruptedException {
+        validateRecording(recording);
         byte[] body = Files.readAllBytes(recording.directory.resolve("request-body.bin"));
         URI target = targetUri(recording.url(), baseUrl);
         HttpRequest.Builder request = HttpRequest.newBuilder(target)
@@ -36,8 +43,17 @@ final class RequestReplayer {
         request.method(recording.method(),
             body.length == 0 ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
 
-        HttpResponse<byte[]> response = HttpClient.newHttpClient()
-            .send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+        HttpClient.Builder client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10));
+        String host = target.getHost();
+        if ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
+            || "[::1]".equals(host) || "::1".equals(host)) {
+            client.proxy(new ProxySelector() {
+                @Override public List<Proxy> select(URI uri) { return Collections.singletonList(Proxy.NO_PROXY); }
+                @Override public void connectFailed(URI uri, SocketAddress address, IOException failure) {}
+            });
+        }
+        HttpResponse<byte[]> response = client.build()
+            .send(request.build(), info -> new LimitedResponseSubscriber(64 * 1024));
         byte[] responseBody = response.body();
         int visible = Math.min(responseBody.length, 64 * 1024);
         return "HTTP " + response.statusCode() + "\n\n"
@@ -45,14 +61,45 @@ final class RequestReplayer {
             + (responseBody.length > visible ? "\n\n[response truncated]" : "");
     }
 
-    private static URI targetUri(String original, String baseUrl) {
-        URI originalUri = URI.create(original);
+    static void validateRecording(RecordingSummary recording) throws IOException {
+        if (Boolean.parseBoolean(recording.metadata.getProperty("request.metadata.truncated", "false"))) {
+            throw new IOException("The recorded request URL or headers were truncated. An incomplete request cannot be replayed.");
+        }
+        if (Boolean.parseBoolean(recording.metadata.getProperty("request.body.truncated", "false"))) {
+            throw new IOException("The recorded request body was truncated. Record again with a larger body limit before replaying.");
+        }
+        if (!Files.isRegularFile(recording.directory.resolve("request-body.bin"))
+            || !Files.isRegularFile(recording.directory.resolve("request-headers.properties"))) {
+            throw new IOException("Recording is missing the request body or headers required for replay.");
+        }
+    }
+
+    static URI validateBaseUrl(String value) {
+        URI uri = httpUri(value.trim());
+        if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null) {
+            throw new IllegalArgumentException("Replay base URL must not contain credentials, a query or a fragment.");
+        }
+        return uri;
+    }
+
+    private static URI httpUri(String value) {
+        URI uri = URI.create(value);
+        if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+            || uri.getHost() == null || uri.getPort() > 65535) {
+            throw new IllegalArgumentException("Replay URL must be an absolute HTTP or HTTPS URL with a valid host and port.");
+        }
+        return uri;
+    }
+
+    static URI targetUri(String original, String baseUrl) {
+        URI originalUri = httpUri(original);
         if (baseUrl == null || baseUrl.trim().isEmpty()) return originalUri;
-        URI base = URI.create(baseUrl.endsWith("/") ? baseUrl : baseUrl + "/");
+        URI base = validateBaseUrl(baseUrl);
+        String prefix = base.getRawPath();
+        if (prefix.endsWith("/")) prefix = prefix.substring(0, prefix.length() - 1);
         String path = originalUri.getRawPath();
-        if (path.startsWith("/")) path = path.substring(1);
-        String relative = path + (originalUri.getRawQuery() == null ? "" : "?" + originalUri.getRawQuery());
-        return base.resolve(relative);
+        return URI.create(base.getScheme() + "://" + base.getRawAuthority() + prefix + path
+            + (originalUri.getRawQuery() == null ? "" : "?" + originalUri.getRawQuery()));
     }
 
     private static void addHeaders(HttpRequest.Builder request, RecordingSummary recording) throws IOException {
@@ -65,7 +112,7 @@ final class RequestReplayer {
         for (int index = 0; index < count; index++) {
             String name = decode(decoder, headers.getProperty("header." + index + ".name64", ""));
             String value = decode(decoder, headers.getProperty("header." + index + ".value64", ""));
-            if (SKIPPED_HEADERS.contains(name.toLowerCase()) || "<redacted>".equals(value)) continue;
+            if (SKIPPED_HEADERS.contains(name.toLowerCase(Locale.ROOT)) || "<redacted>".equals(value)) continue;
             request.header(name, value);
         }
     }

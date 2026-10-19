@@ -27,11 +27,15 @@ public final class ReDebugAgent {
         AgentConfig config = AgentConfig.parse(arguments);
         Recorder.initialize(config);
         ControlServer.start(config);
+        if (config.includePrefixes.isEmpty()) {
+            System.err.println("[ReDebug] Application tracing is disabled: configure App packages and restart the application.");
+        }
         instrumentation.addTransformer(new LineTraceTransformer(config), false);
 
         AgentBuilder builder = new AgentBuilder.Default()
             .disableClassFormatChanges()
             .ignore(nameStartsWith("net.bytebuddy.")
+                .or(nameStartsWith("org.objectweb.asm."))
                 .or(nameStartsWith("com.github.redebug.agent."))
                 .or(nameStartsWith("java."))
                 .or(nameStartsWith("javax."))
@@ -63,27 +67,54 @@ public final class ReDebugAgent {
                         // Make wall-clock reads deterministic during replay. The replacement is
                         // limited to application bytecode, so the agent itself remains unaffected.
                         .visit(MemberSubstitution.strict()
-                            .method(named("currentTimeMillis"))
+                            .method(named("currentTimeMillis").and(isDeclaredBy(System.class)).and(isStatic()))
                             .replaceWith(currentTimeMethod())
                             .on(isMethod()))
                         .visit(MemberSubstitution.relaxed()
-                            .method(named("execute").and(takesArguments(Runnable.class)))
+                            .method(named("execute").and(takesArguments(Runnable.class))
+                                .and(isDeclaredBy(hasSuperType(named("java.util.concurrent.Executor")))))
+                            .onVirtualCall()
                             .replaceWith(asyncExecuteMethod())
                             .on(isMethod()))
                         .visit(MemberSubstitution.relaxed()
-                            .method(named("runAsync").and(isStatic()).and(takesArguments(Runnable.class)))
+                            .method(named("submit").and(takesArguments(Runnable.class))
+                                .and(returns(java.util.concurrent.Future.class))
+                                .and(isDeclaredBy(hasSuperType(named("java.util.concurrent.ExecutorService")))))
+                            .onVirtualCall()
+                            .replaceWith(asyncMethod("submit", java.util.concurrent.ExecutorService.class, Runnable.class))
+                            .on(isMethod()))
+                        .visit(MemberSubstitution.relaxed()
+                            .method(named("submit").and(takesArguments(java.util.concurrent.Callable.class))
+                                .and(returns(java.util.concurrent.Future.class))
+                                .and(isDeclaredBy(hasSuperType(named("java.util.concurrent.ExecutorService")))))
+                            .onVirtualCall()
+                            .replaceWith(asyncMethod("submit", java.util.concurrent.ExecutorService.class, java.util.concurrent.Callable.class))
+                            .on(isMethod()))
+                        .visit(MemberSubstitution.relaxed()
+                            .method(named("submit").and(takesArguments(Runnable.class, Object.class))
+                                .and(returns(java.util.concurrent.Future.class))
+                                .and(isDeclaredBy(hasSuperType(named("java.util.concurrent.ExecutorService")))))
+                            .onVirtualCall()
+                            .replaceWith(asyncMethod("submit", java.util.concurrent.ExecutorService.class, Runnable.class, Object.class))
+                            .on(isMethod()))
+                        .visit(MemberSubstitution.relaxed()
+                            .method(named("runAsync").and(isDeclaredBy(java.util.concurrent.CompletableFuture.class))
+                                .and(isStatic()).and(takesArguments(Runnable.class)))
                             .replaceWith(asyncMethod("runAsync", Runnable.class))
                             .on(isMethod()))
                         .visit(MemberSubstitution.relaxed()
-                            .method(named("runAsync").and(isStatic()).and(takesArguments(Runnable.class, java.util.concurrent.Executor.class)))
+                            .method(named("runAsync").and(isDeclaredBy(java.util.concurrent.CompletableFuture.class))
+                                .and(isStatic()).and(takesArguments(Runnable.class, java.util.concurrent.Executor.class)))
                             .replaceWith(asyncMethod("runAsync", Runnable.class, java.util.concurrent.Executor.class))
                             .on(isMethod()))
                         .visit(MemberSubstitution.relaxed()
-                            .method(named("supplyAsync").and(isStatic()).and(takesArguments(java.util.function.Supplier.class)))
+                            .method(named("supplyAsync").and(isDeclaredBy(java.util.concurrent.CompletableFuture.class))
+                                .and(isStatic()).and(takesArguments(java.util.function.Supplier.class)))
                             .replaceWith(asyncMethod("supplyAsync", java.util.function.Supplier.class))
                             .on(isMethod()))
                         .visit(MemberSubstitution.relaxed()
-                            .method(named("supplyAsync").and(isStatic()).and(takesArguments(java.util.function.Supplier.class, java.util.concurrent.Executor.class)))
+                            .method(named("supplyAsync").and(isDeclaredBy(java.util.concurrent.CompletableFuture.class))
+                                .and(isStatic()).and(takesArguments(java.util.function.Supplier.class, java.util.concurrent.Executor.class)))
                             .replaceWith(asyncMethod("supplyAsync", java.util.function.Supplier.class, java.util.concurrent.Executor.class))
                             .on(isMethod()));
                 }
@@ -112,8 +143,10 @@ public final class ReDebugAgent {
                                                         JavaModule module,
                                                         ProtectionDomain domain) {
                     return target.visit(Advice.to(AsyncTaskAdvice.class).on(
-                        named("execute").or(named("submit")).and(isMethod()).and(takesArgument(0, Runnable.class)
-                            .or(takesArgument(0, java.util.concurrent.Callable.class)))));
+                        named("execute").and(isMethod()).and(not(isAbstract())).and(takesArgument(0, Runnable.class))))
+                        .visit(Advice.to(AsyncSubmitAdvice.class).on(
+                            named("submit").and(isMethod()).and(not(isAbstract())).and(returns(java.util.concurrent.Future.class))
+                                .and(takesArgument(0, Runnable.class).or(takesArgument(0, java.util.concurrent.Callable.class)))));
                 }
             })
             .type(hasSuperType(named("java.sql.Connection")))
@@ -161,43 +194,16 @@ public final class ReDebugAgent {
         catch (NoSuchMethodException exception) { throw new IllegalStateException(exception); }
     }
 
-    private static final class ApplicationTypeMatcher implements net.bytebuddy.matcher.ElementMatcher<TypeDescription> {
+    static final class ApplicationTypeMatcher implements net.bytebuddy.matcher.ElementMatcher<TypeDescription> {
         private final AgentConfig config;
 
-        private ApplicationTypeMatcher(AgentConfig config) {
+        ApplicationTypeMatcher(AgentConfig config) {
             this.config = config;
         }
 
         @Override
         public boolean matches(TypeDescription type) {
-            String name = type.getName();
-            if (type.isInterface() || type.isAnnotation() || excluded(name)) return false;
-            if (config.includePrefixes.isEmpty()) return true;
-            for (String prefix : config.includePrefixes) {
-                if (name.startsWith(prefix)) return true;
-            }
-            return false;
-        }
-
-        private boolean excluded(String name) {
-            // Spring Boot 2 on Java 17 creates CGLIB subclasses during context
-            // initialization. They contain synthetic bridge methods that do not
-            // resolve against the original application type and must not be
-            // instrumented as application classes.
-            return name.contains("$$")
-                || name.startsWith("org.springframework.")
-                || name.startsWith("org.apache.")
-                || name.startsWith("org.hibernate.")
-                || name.startsWith("org.slf4j.")
-                || name.startsWith("ch.qos.logback.")
-                || name.startsWith("com.fasterxml.")
-                || name.startsWith("com.zaxxer.")
-                || name.startsWith("io.netty.")
-                || name.startsWith("kotlin.")
-                || name.startsWith("reactor.")
-                || name.startsWith("org.junit.")
-                || name.startsWith("org.gradle.")
-                || name.startsWith("org.jetbrains.");
+            return !type.isInterface() && !type.isAnnotation() && config.includes(type.getName());
         }
     }
 }

@@ -72,19 +72,26 @@ final class CallGraphCanvas extends JPanel {
 
     private void relayout() {
         bounds.clear();
-        int[] row = { 0 };
-        for (CallNode root : trace.roots()) layout(root, 0, row);
-        setPreferredSize(new Dimension(900, Math.max(500, row[0] * 82 + 80)));
+        java.util.Deque<long[]> pending = new java.util.ArrayDeque<>();
+        java.util.List<CallNode> roots = trace.roots();
+        for (int i = roots.size() - 1; i >= 0; i--) pending.push(new long[]{roots.get(i).callId, 0});
+        while (!pending.isEmpty() && bounds.size() < 2000) {
+            long[] item = pending.pop();
+            CallNode node = trace.calls.get(item[0]);
+            if (node == null || bounds.containsKey(node.callId)) continue;
+            bounds.put(node.callId, new Rectangle2D.Double(item[1] * 250, bounds.size() * 82, WIDTH, HEIGHT));
+            if (!collapsed.contains(node.callId)) {
+                for (int i = node.children.size() - 1; i >= 0; i--) pending.push(new long[]{node.children.get(i), item[1] + 1});
+            }
+        }
+        setToolTipText(trace.calls.size() > 2000 ? "Graph limited to 2000 calls; use the history timeline for all snapshots" : null);
+        setPreferredSize(new Dimension(900, Math.max(500, bounds.size() * 82 + 80)));
         revalidate(); repaint();
     }
 
-    void fit() { zoom = 1.0; translateX = 24; translateY = 24; repaint(); }
+    void select(long callId) { selected = callId; repaint(); }
 
-    private void layout(CallNode call, int depth, int[] row) {
-        bounds.put(call.callId, new Rectangle2D.Double(depth * 250, row[0]++ * 82, WIDTH, HEIGHT));
-        if (collapsed.contains(call.callId)) return;
-        for (Long child : call.children) layout(trace.calls.get(child), depth + 1, row);
-    }
+    void fit() { zoom = 1.0; translateX = 24; translateY = 24; repaint(); }
 
     private Point toModel(Point point) {
         return new Point((int) ((point.x - translateX) / zoom), (int) ((point.y - translateY) / zoom));
@@ -97,13 +104,14 @@ final class CallGraphCanvas extends JPanel {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.transform(new AffineTransform(zoom, 0, 0, zoom, translateX, translateY));
         g.setStroke(new BasicStroke(1.4f));
-        for (CallNode call : trace.calls.values()) {
+        for (Long id : bounds.keySet()) {
+            CallNode call = trace.calls.get(id);
             Rectangle2D child = bounds.get(call.callId);
             Rectangle2D parent = bounds.get(call.parentCallId);
             if (child != null && parent != null) {
                 g.setColor(new Color(0x8892A0));
                 CallNode parentCall = trace.calls.get(call.parentCallId);
-                if (parentCall != null && !parentCall.threadName.equals(call.threadName)) {
+                if (parentCall != null && !parentCall.sameThread(call)) {
                     g.setStroke(new BasicStroke(1.4f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER,
                         10f, new float[] { 6f, 5f }, 0f));
                 } else g.setStroke(new BasicStroke(1.4f));
@@ -112,7 +120,8 @@ final class CallGraphCanvas extends JPanel {
             }
         }
         FontMetrics metrics = g.getFontMetrics();
-        for (CallNode call : trace.calls.values()) {
+        for (Long id : bounds.keySet()) {
+            CallNode call = trace.calls.get(id);
             Rectangle2D.Double box = bounds.get(call.callId);
             if (box == null) continue;
             g.setColor(call.failed ? new Color(0xFFF0F0) : call.callId == selected ? new Color(0xDDEBFF) : Color.WHITE);

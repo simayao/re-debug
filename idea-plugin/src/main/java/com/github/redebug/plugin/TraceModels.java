@@ -14,9 +14,16 @@ final class RequestTrace {
     final int schemaVersion;
     final Map<Long, CallNode> calls;
     final Map<Long, List<FrameSnapshot>> frames;
+    final List<String> diagnostics;
 
     RequestTrace(Path directory, int schemaVersion, Map<Long, CallNode> calls,
                  Map<Long, List<FrameSnapshot>> frames) {
+        this(directory, schemaVersion, calls, frames, Collections.emptyList());
+    }
+
+    RequestTrace(Path directory, int schemaVersion, Map<Long, CallNode> calls,
+                 Map<Long, List<FrameSnapshot>> frames, List<String> diagnostics) {
+        this.diagnostics = List.copyOf(diagnostics);
         this.directory = directory;
         this.schemaVersion = schemaVersion;
         this.calls = Collections.unmodifiableMap(new LinkedHashMap<Long, CallNode>(calls));
@@ -28,8 +35,10 @@ final class RequestTrace {
     }
 
     List<CallNode> roots() {
-        List<CallNode> roots = new ArrayList<CallNode>();
-        for (CallNode call : calls.values()) if (call.parentCallId == 0L || !calls.containsKey(call.parentCallId)) roots.add(call);
+        List<CallNode> roots = new ArrayList<>();
+        java.util.Set<Long> linked = new java.util.HashSet<>();
+        for (CallNode call : calls.values()) linked.addAll(call.children);
+        for (CallNode call : calls.values()) if (!linked.contains(call.callId)) roots.add(call);
         return roots;
     }
 }
@@ -41,6 +50,9 @@ final class CallNode {
     final String methodName;
     final String descriptor;
     final String threadName;
+    final long threadId;
+    long startSequence;
+    long endSequence;
     long durationNanos;
     boolean failed;
     String failureMessage = "";
@@ -48,12 +60,27 @@ final class CallNode {
 
     CallNode(long callId, long parentCallId, String className, String methodName,
              String descriptor, String threadName) {
+        this(callId, parentCallId, className, methodName, descriptor, threadName, 0L, callId);
+    }
+
+    CallNode(long callId, long parentCallId, String className, String methodName,
+             String descriptor, String threadName, long threadId, long startSequence) {
+        this.threadId = threadId;
+        this.startSequence = startSequence;
         this.callId = callId;
         this.parentCallId = parentCallId;
         this.className = className;
         this.methodName = methodName;
         this.descriptor = descriptor;
         this.threadName = threadName;
+    }
+
+    String threadLabel() {
+        return threadName + (threadId == 0 ? " [thread ID unknown]" : " #" + threadId);
+    }
+
+    boolean sameThread(CallNode other) {
+        return other != null && threadId != 0 && threadId == other.threadId;
     }
 
     String label() {
@@ -76,8 +103,8 @@ final class FrameSnapshot {
         this.callId = callId;
         this.line = line;
         this.offsetNanos = offsetNanos;
-        this.stack = stack;
-        this.variables = variables;
+        this.stack = List.copyOf(stack);
+        this.variables = List.copyOf(variables);
     }
 
     @Override public String toString() { return line < 0 ? "method entry" : "line " + line; }

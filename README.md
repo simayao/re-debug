@@ -2,7 +2,7 @@
 
 ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 Java Agent
 录制某一次 Spring MVC 请求的 HTTP 信息、Java 方法调用轨迹、异常堆栈和耗时，
-并支持在 IDEA 中重新发送该请求。
+并支持在 IDEA 中离线只读调试历史快照，或通过独立的在线入口重新发送该请求。
 
 如果 Spring Boot 进程由 IDEA 的 Debug 模式启动，使用“录制并回放”可以让回放
 请求正常命中断点，从而使用 IDEA 原生的单步调试、变量查看和表达式求值能力。
@@ -19,8 +19,11 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 - 支持 Spring Boot 3/4 的 `jakarta.servlet`。
 - 点击一次后仅录制下一次进入 Spring MVC 的请求。
 - 记录应用方法的 `CALL_START`、`CALL_END`、`CALL_THROW` 事件和稳定调用 ID。
-- 按源码行记录当时可见的参数、局部变量和受限对象快照。
-- 在 IDEA 中以原生调用图、历史调用栈、帧时间轴和变量树浏览离线记录。
+- 按源码行记录当时可见的参数、局部变量和受限对象快照；对象值在采集时冻结，后续修改不会改变历史帧。
+- 在 `Read-only debug` 中以调用图、历史调用栈、请求级帧时间轴和变量树浏览离线记录。
+- 按快照 ID 直接跳转，按整个请求、当前线程或当前调用前后浏览，并按类/方法、源码行筛选。
+- 点击父栈层查看它最近一次已采集的变量，显示来源快照及时间差；跨线程祖先标为异步来源。
+- 打开、刷新和阅读历史记录不访问 Agent 或业务服务，应用停止后仍可使用。
 - 记录方法调用深度、线程、方法描述符、耗时和异常信息。
 - 可选记录每次方法进入时的完整 JVM 调用栈。
 - 记录请求方法、URL、请求头和请求体。
@@ -39,7 +42,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 | Spring Boot 3/4 | 支持 Spring MVC |
 | Spring WebFlux | 暂不支持 |
 | 同步 Servlet 请求 | 支持 |
-| 异步线程和线程池上下文 | 暂不自动传播 |
+| 异步线程和线程池上下文 | 支持已插桩的 Executor 提交、CompletableFuture 工厂和 Spring 执行器路径，见下方限制 |
 | JVM 堆状态倒放 | 不支持 |
 
 `until-build` 当前保持开放，以便安装到后续 IDEA 版本。但“可以安装”不等于
@@ -77,20 +80,22 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
    View -> Tool Windows -> ReDebug
    ```
 
-6. 在 `App packages` 中填写业务代码包名前缀，例如：
+6. 点击 `Recorder settings` 展开配置，在 `App packages` 中填写业务代码包名前缀，例如：
 
    ```text
    com.acme.order,com.acme.shared
    ```
 
-7. 点击 `Save`，然后重新 Run 或 Debug Spring Boot 应用。
+7. 点击 `Save settings`，然后重新 Run 或 Debug Spring Boot 应用。
 
-8. 点击 `Record next request`，再向应用发送需要录制的 HTTP 请求。
+8. 切换到 `Online operations`，点击 `Record next request`，再向应用发送需要录制的 HTTP 请求。
 
-9. 请求完成后点击 `Refresh`，选择录制记录查看方法轨迹。
+9. 请求完成后点击 `Refresh local recordings`，选择记录并进入 `Read-only debug`。刷新保留原选择，首次加载自动选择最新记录。
+   在 `Snapshot ID` 输入 ID 后点击 `Jump`，或使用 `First / Previous / Next / Last` 浏览。
+   展开变量树查看冻结值；选父栈层时保留时间游标，显示该层最近一次采集的状态。
 
-10. 点击 `Replay` 重新发送请求；如果应用正由 IDEA Debug 启动，可以点击
-    `Record + replay`，让回放请求命中断点并同时生成新轨迹。
+10. 需要真实重新执行请求时，进入 `Online operations`，点击 `Resend HTTP request`；
+    `Record + resend HTTP request` 会重新录制，IDEA Debug 启动的应用也会命中真实断点。
 
 完整操作说明见
 [中文使用指南](docs/usage-guide.zh-CN.md)。
@@ -167,6 +172,7 @@ GET http://localhost:18082/diagnostics
 | `App packages` | 需要采集方法轨迹的业务包名前缀，多个值用英文逗号分隔 |
 | `Replay base URL` | 回放时替换原请求的协议、主机和端口 |
 | `Control port` | IDEA 插件与目标 JVM Agent 通信的本地端口，不是 Spring Boot 的 `server.port` |
+| `Async wait (ms)` | 请求结束后等待异步任务的上限，默认 30,000 ms；超时保存部分记录，不取消业务任务 |
 | `trace` | 记录方法进入/退出轨迹，开销较低 |
 | `full` | 在方法进入事件中额外记录完整 JVM 栈，开销和文件体积明显增加 |
 
@@ -219,13 +225,17 @@ redebug-recordings/<时间戳-id>/
 
 ## 回放调试的含义
 
-`Record + replay` 的执行顺序是：
+`Record + resend HTTP request` 的执行顺序是：
 
 1. 通知目标 JVM 录制下一次请求。
 2. 读取选中录制的 HTTP 方法、URL、请求头和请求体。
 3. 将请求发送到原地址或 `Replay base URL`。
 4. 目标进程处理请求并生成一份新的轨迹。
 5. 如果目标进程由 IDEA Debug 启动，已有断点会正常生效。
+
+回放结果显示在独立的 `Online operations` 标签中，刷新录制列表不会清除结果。响应预览最多读取 64 KiB 加一个检测字节，超出部分标记为截断。若录制时请求体已被截断，插件拒绝发送不完整请求，需要提高 Agent 的请求体上限后重新录制。
+
+`Replay base URL` 支持 HTTP/HTTPS 地址及可选路径前缀，例如 `http://localhost:8080/api`；不接受查询参数、片段或内嵌凭据。回放到 `localhost`、`127.0.0.1`、`::1` 时直接连接，避免系统代理干扰本地调试。
 
 回放不会自动恢复以下内容：
 
@@ -237,18 +247,34 @@ redebug-recordings/<时间戳-id>/
 - 下游 HTTP/RPC 服务响应。
 - JVM 历史堆对象和线程状态。
 
-因此，POST、PUT、PATCH、DELETE 等请求可能重复产生业务副作用。插件在发送
-回放请求前会要求确认。
+因此，在线重新发送 POST、PUT、PATCH、DELETE 等请求可能重复产生业务副作用。插件在发送
+请求前会要求确认。`Read-only debug` 只展示本地已采集数据，不执行这些操作。
+
+### 只读调试的边界
+
+- 快照 ID 按记录器采集顺序排列；多线程记录不表示所有线程被同时暂停。
+- 行快照表示执行到该行时的值，不保证是整行执行完后的值。同一行可有多份快照。
+- 父栈层展示不晚于游标的最近已采集状态；它与当前子调用不是同步快照。
+- 线程 ID 缺失时显示未知，不把同名线程合并；跨线程祖先显示为异步来源。
+- 只读浏览不求值、不调用 getter 或业务方法；变量展开只解析录制 JSON。
+- 源码使用当前项目版本定位，历史位置以独立标记显示，无法证明与录制版本一致。
+- v1 记录只能查看调用轨迹；截断、损坏和缺失数据会在浏览区提示。
+- 调用图最多绘制 2000 个调用；所有已加载快照仍可通过时间轴和 ID 跳转阅读。
+- 时间轴快捷键：`Alt+Left/Right` 前后帧、`Alt+Home/End` 首末帧、`Alt+Backspace` 返回、`Alt+G` 定位 ID 输入框。
 
 ## 已知限制
 
 - 当前只拦截 Spring MVC `DispatcherServlet`，不支持 WebFlux。
-- 默认只跟踪处理请求的 Servlet 线程。
-- `@Async`、线程池、CompletableFuture 和 Reactor 切换线程后不会自动继承录制上下文。
+- 上下文传播覆盖已插桩业务调用点的 `Executor.execute`、`ExecutorService.submit`、`CompletableFuture.runAsync/supplyAsync`，以及 Spring 执行器的 `execute/submit`；已验证 Spring 6.1.6 的 `@Async` 返回 `Future` 路径。
+- 原始 Thread、定时任务、CompletableFuture 后续阶段和 Reactor 上下文传播尚未覆盖，不能由上述支持范围推断任意异步路径都可录制。
+- 请求结束后默认最多等待异步任务 30 秒；未完成任务会使记录以 `asyncTimeout` 原因截断发布。录制超时不会中断业务任务，迟到事件不再进入历史记录。
+- 单个录制默认最多跟踪 1024 个未结算异步任务，超出部分正常执行，但不追加跟踪令牌，并标记 `maxAsyncTasks`。手工加载 Agent 可用 `asyncWaitMillis` 和 `maxAsyncTasks` 调整。
+- 正在等待异步任务或写盘时不能录制另一请求。执行前取消可立即结算；正在执行的任务即使 Future 已取消，仍须实际结束或达到等待期限。
 - 请求体只有在应用或框架实际读取时才能被捕获。
 - 请求体默认最多保存 1 MiB。
 - 单次请求默认最多记录 200,000 个方法事件。
-- 不配置 `App packages` 时可能扫描较多第三方类，建议始终填写业务包名前缀。
+- 不配置 `App packages` 时只录制 HTTP 信息，不进行业务方法和逐行插桩；填写业务包并重启目标应用后启用。包名按完整边界匹配，例如 `com.acme` 不会匹配 `com.acmeevil`。
+- 对象快照限制深度、节点数和编码大小；只有白名单中的 JDK 容器会展开元素，自定义集合通过字段采集，不调用业务 getter、迭代器或 `toString()`。
 - `full` 模式会显著增加 CPU、内存和磁盘开销，不建议长期开启。
 - 多个目标 JVM 使用同一个 `Control port` 时，后启动的 Agent 无法创建控制服务。
 

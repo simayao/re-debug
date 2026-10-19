@@ -63,11 +63,20 @@ final class ControlServer {
 
         private static String statusJson() {
             return "{\"state\":\"" + Recorder.status() + "\",\"lastRecording\":\""
-                + escape(Recorder.lastRecording()) + "\"}";
+                + escape(Recorder.lastRecording()) + "\",\"pendingAsync\":" + Recorder.pendingAsync()
+                + ",\"lastError\":\"" + escape(Recorder.lastError()) + "\"}";
         }
 
         private static String escape(String value) {
-            return value.replace("\\", "\\\\").replace("\"", "\\\"");
+            StringBuilder escaped = new StringBuilder();
+            for (int i = 0; i < value.length(); i++) {
+                char character = value.charAt(i);
+                if (character == '\\') escaped.append("\\\\");
+                else if (character == '"') escaped.append("\\\"");
+                else if (character < 0x20) escaped.append(String.format("\\u%04x", (int) character));
+                else escaped.append(character);
+            }
+            return escaped.toString();
         }
 
         private static void respond(HttpExchange exchange, int status, String body) throws IOException {
