@@ -3,6 +3,7 @@ package com.github.redebug.agent;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodTooLargeException;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.TypeReference;
@@ -50,30 +51,56 @@ final class LineTraceTransformer implements ClassFileTransformer {
         String dotted = className == null ? null : className.replace('/', '.');
         if (!config.includes(dotted)) return null;
         try {
-            ClassNode source = new ClassNode(Opcodes.ASM9);
-            new ClassReader(bytes).accept(source, ClassReader.EXPAND_FRAMES);
-            if ((source.access & (Opcodes.ACC_INTERFACE | Opcodes.ACC_ANNOTATION)) != 0) return null;
-            ClassWriter writer = new SafeClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS, loader);
-            source.accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9, writer) {
-                @Override
-                public org.objectweb.asm.MethodVisitor visitMethod(int access, String name, String descriptor,
-                                                                    String signature, String[] exceptions) {
-                    org.objectweb.asm.MethodVisitor output = super.visitMethod(access, name, descriptor, signature, exceptions);
-                    if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_SYNTHETIC)) != 0
-                        || "<clinit>".equals(name)) return output;
-                    MethodNode buffer = find(source, name, descriptor);
-                    if (buffer == null) return output;
-                    TraceAdvice advice = new TraceAdvice(output, access, name, descriptor, dotted, buffer);
-                    advice.analyzer = new AnalyzerAdapter(source.name, access, name, descriptor, advice);
-                    return advice.analyzer;
+            Map<String, TraceLevel> reducedMethods = new HashMap<>();
+            while (true) {
+                try {
+                    return instrument(loader, dotted, bytes, reducedMethods);
+                } catch (MethodTooLargeException oversized) {
+                    String method = oversized.getMethodName() + oversized.getDescriptor();
+                    TraceLevel previous = reducedMethods.get(method);
+                    if (previous == TraceLevel.NONE) throw oversized;
+                    TraceLevel next = previous == null ? TraceLevel.CALLS : TraceLevel.NONE;
+                    reducedMethods.put(method, next);
+                    System.err.println("[ReDebug] Method instrumentation reduced for " + dotted + "." + method
+                        + ": enhanced code size " + oversized.getCodeSize() + " exceeds 65535 bytes; "
+                        + (next == TraceLevel.CALLS ? "retrying with call events only (no line snapshots)"
+                            : "preserving original method (no line or call events from line transformer)"));
                 }
-            });
-            return writer.toByteArray();
+            }
         } catch (Throwable failure) {
             System.err.println("[ReDebug] Line instrumentation degraded for " + dotted + ": " + failure);
             failure.printStackTrace(System.err);
             return null;
         }
+    }
+
+    private enum TraceLevel { CALLS, NONE }
+
+    private byte[] instrument(ClassLoader loader, String dotted, byte[] bytes,
+                              Map<String, TraceLevel> reducedMethods) {
+        // Retry from pristine input: failed writers and their labels must never be reused.
+        ClassNode source = new ClassNode(Opcodes.ASM9);
+        new ClassReader(bytes).accept(source, ClassReader.EXPAND_FRAMES);
+        if ((source.access & (Opcodes.ACC_INTERFACE | Opcodes.ACC_ANNOTATION)) != 0) return null;
+        ClassWriter writer = new SafeClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS, loader);
+        source.accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public org.objectweb.asm.MethodVisitor visitMethod(int access, String name, String descriptor,
+                                                                String signature, String[] exceptions) {
+                org.objectweb.asm.MethodVisitor output = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_SYNTHETIC)) != 0
+                    || "<clinit>".equals(name)) return output;
+                TraceLevel level = reducedMethods.get(name + descriptor);
+                if (level == TraceLevel.NONE) return output;
+                MethodNode buffer = find(source, name, descriptor);
+                if (buffer == null) return output;
+                TraceAdvice advice = new TraceAdvice(output, access, name, descriptor, dotted, buffer,
+                    level != TraceLevel.CALLS);
+                advice.analyzer = new AnalyzerAdapter(source.name, access, name, descriptor, advice);
+                return advice.analyzer;
+            }
+        });
+        return writer.toByteArray();
     }
 
     private static final class SafeClassWriter extends ClassWriter {
@@ -102,6 +129,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
         private final String methodName;
         private final String descriptor;
         private final List<LocalVariableNode> variables;
+        private final boolean captureLines;
         private final Map<Label, Integer> positions = new HashMap<Label, Integer>();
         private int scopeLocal;
         private boolean entered;
@@ -113,11 +141,12 @@ final class LineTraceTransformer implements ClassFileTransformer {
         private int injectedHandlers;
 
         TraceAdvice(org.objectweb.asm.MethodVisitor target, int access, String name, String descriptor,
-                    String owner, MethodNode source) {
+                    String owner, MethodNode source, boolean captureLines) {
             super(Opcodes.ASM9, target, access, name, descriptor);
             this.owner = owner;
             this.methodName = name;
             this.descriptor = descriptor;
+            this.captureLines = captureLines;
             this.variables = source.localVariables == null
                 ? new ArrayList<LocalVariableNode>() : source.localVariables;
             int index = 0;
@@ -148,7 +177,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
 
         @Override public void visitLineNumber(int line, Label start) {
             super.visitLineNumber(line, start);
-            if (!entered || analyzer.stack == null) return;
+            if (!captureLines || !entered || analyzer.stack == null) return;
             List<Type> stackTypes = new ArrayList<>();
             for (Object item : analyzer.stack) {
                 // A snapshot between NEW and invokespecial must not expose an uninitialized object.
