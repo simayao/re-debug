@@ -79,6 +79,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             this.sourceResolver = new SourceResolver(project);
             this.settings = RecorderSettings.getInstance(project);
             this.history = new HistoryDebugPanel(sourceResolver, graph::select);
+            root.putClientProperty(OpenNativeHistoryAction.CALLBACK, (Runnable) this::openNativeHistory);
             root.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
             JPanel settingsSection = new JPanel(new BorderLayout());
             JPanel settingsForm = createSettings();
@@ -196,12 +197,20 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             JButton save = new JButton("Save settings");
             JButton refresh = new JButton("Refresh local recordings");
             JButton fitGraph = new JButton("Fit graph");
+            JButton nativeDebug = new JButton("Open in IDEA Debugger");
+            nativeDebug.addActionListener(event -> openNativeHistory());
             save.addActionListener(event -> saveSettings());
             refresh.addActionListener(event -> refresh());
             fitGraph.addActionListener(event -> graph.fit());
             buttons.add(save); buttons.add(refresh); buttons.add(fitGraph);
+            buttons.add(nativeDebug);
             panel.add(buttons, BorderLayout.CENTER); panel.add(status, BorderLayout.SOUTH);
             return panel;
+        }
+
+        private void openNativeHistory() {
+            sourceResolver.clear();
+            NativeHistoryDebugger.open(project, history.session());
         }
 
         private boolean onlineActive() { return inspector.getSelectedComponent() == online; }

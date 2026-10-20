@@ -11,3 +11,54 @@ Content-Type: application/json
 {
   "path": "/tmp/demo"
 }
+
+### Complex history: loops, recursion, mutable objects, two worker threads, local HTTP and SQL
+POST http://localhost:18082/debug-scenarios/orders
+Content-Type: application/json
+
+{
+  "customer": {"id": "customer-42", "tier": "GOLD", "address": {"city": "Shanghai", "region": "EAST"}},
+  "items": [{"sku": "BOOK", "quantity": 2}, {"sku": "KEYBOARD", "quantity": 1}, {"sku": "MOUSE", "quantity": 2}],
+  "coupon": "SAVE10",
+  "recursionDepth": 3,
+  "failureStage": "NONE"
+}
+
+### Recoverable exception: invalid coupon falls back to zero coupon discount
+POST http://localhost:18082/debug-scenarios/orders
+Content-Type: application/json
+
+{
+  "customer": {"id": "customer-42", "tier": "GOLD", "address": {"city": "Chengdu", "region": "WEST"}},
+  "items": [{"sku": "BOOK", "quantity": 2}, {"sku": "KEYBOARD", "quantity": 1}, {"sku": "MOUSE", "quantity": 2}],
+  "coupon": "UNKNOWN",
+  "recursionDepth": 3,
+  "failureStage": "NONE"
+}
+
+### HTTP 500 after the real local INSERT has committed; browsing must not repeat it
+POST http://localhost:18082/debug-scenarios/orders
+Content-Type: application/json
+
+{
+  "customer": {"id": "customer-42", "tier": "GOLD", "address": {"city": "Shanghai", "region": "EAST"}},
+  "items": [{"sku": "BOOK", "quantity": 2}, {"sku": "KEYBOARD", "quantity": 1}, {"sku": "MOUSE", "quantity": 2}],
+  "coupon": "SAVE10",
+  "recursionDepth": 3,
+  "failureStage": "AFTER_PERSIST"
+}
+
+### Worker-thread exception: no carrier HTTP or database INSERT
+POST http://localhost:18082/debug-scenarios/orders
+Content-Type: application/json
+
+{
+  "customer": {"id": "customer-42", "tier": "GOLD", "address": {"city": "Shanghai", "region": "REMOTE"}},
+  "items": [{"sku": "MOUSE", "quantity": 2}],
+  "coupon": "SAVE10",
+  "recursionDepth": 4,
+  "failureStage": "ASYNC_RISK"
+}
+
+### Read the counters before and after history browsing
+GET http://localhost:18082/debug-scenarios/effects

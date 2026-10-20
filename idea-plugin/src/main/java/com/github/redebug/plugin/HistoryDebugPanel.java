@@ -139,7 +139,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         long token = version;
         SwingWorker<HistorySession, Void> task = new SwingWorker<>() {
             @Override protected HistorySession doInBackground() throws Exception {
-                return new HistorySession(new HistoryIndex(new RecordingRepository().open(directory)));
+                return HistorySession.load(directory);
             }
             @Override protected void done() {
                 if (closed || token != version || isCancelled()) return;

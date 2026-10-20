@@ -32,7 +32,7 @@ Spring Boot 请求，在请求完成后离线只读调试，或选择在线重�
 成功后生成：
 
 ```text
-idea-plugin/build/distributions/idea-plugin-0.1.0-SNAPSHOT.zip
+idea-plugin/build/distributions/idea-plugin-0.2.0-SNAPSHOT.zip
 ```
 
 插件 ZIP 内已经打包 Java Agent，不需要单独安装：
@@ -53,7 +53,7 @@ idea-plugin/lib/redebug-agent.jar
 6. 选择以下文件：
 
    ```text
-   idea-plugin/build/distributions/idea-plugin-0.1.0-SNAPSHOT.zip
+   idea-plugin/build/distributions/idea-plugin-0.2.0-SNAPSHOT.zip
    ```
 
 7. 根据 IDEA 提示重启。
@@ -346,6 +346,21 @@ PASS: Spring Boot request was recorded successfully.
 跨线程父调用及其祖先显示为 `async origin (causal)`，表示任务来源，不代表当前线程的物理调用栈。旧记录缺少线程 ID 时显示未知，不根据相同线程名合并。
 
 变量树只展开录制 JSON，不加载业务对象或调用 getter、`toString()`。`null`、未采集、对象引用、字段不可访问和采集截断分别显示。只读模式不支持求值、修改目标变量或继续执行。
+
+### 使用 IDEA 原生 Debug 窗口
+
+1. 在 ReDebug 中打开录制，选择需要查看的快照，点击 `Open in IDEA Debugger`。
+   也可使用 Tools 菜单或 Find Action 中的 `Open ReDebug History in IDEA Debugger`。
+2. 在 Debug 工具窗口选择 `Debugger`，通过原生 `Frames` 选择栈层，通过 `Variables` 展开冻结变量。
+3. 在 `History navigation` 页输入快照 ID 后点击 `Jump`，或使用 `First / Previous / Next / Last / Back`；范围可选择请求、线程或调用，支持按方法与行号筛选。
+4. 父栈层只切换观察调用，不改变时间游标。变量树中的 `ReDebug historical state · read-only` 分组显示游标、数据来源、采集时间差、源码解析情况和录制诊断。
+5. 跨线程祖先单列为 `Async origins · historical causal chain`，表示历史因果来源。它不代表当前时刻真实挂起的另一条线程。
+6. `Stop` 或关闭历史标签结束该历史会话。再次打开同一录制默认定位已有历史会话；不同录制的游标独立。
+
+历史会话名称含 `ReDebug History · Read-only`。源码按当前工程版本定位；缺少源码时仍能阅读录制变量。父层展示的是不晚于游标的最近一次已采集数据，不能保证其对象与游标时刻完全同步。
+
+本版本通过历史导航操作移动位置。原生 `Resume / Step Into / Step Over / Step Out / Run to Cursor` 不执行业务代码；表达式求值、Watches 求值、Set Value 和 Drop Frame 不提供对应能力。需要真实重发请求时使用独立的 `Online operations`。
+
 
 ### 7.3 源码与不完整记录
 

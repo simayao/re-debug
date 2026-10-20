@@ -4,6 +4,9 @@ import java.util.*;
 
 /** Time cursor and inspected stack layer are deliberately independent. */
 final class HistorySession {
+    static HistorySession load(java.nio.file.Path directory) throws java.io.IOException {
+        return new HistorySession(new HistoryIndex(new RecordingRepository().open(directory)));
+    }
     enum Scope { REQUEST, THREAD, CALL }
     final HistoryIndex index;
     private FrameSnapshot cursor;

@@ -59,7 +59,7 @@ final class HistoryIndex {
         boolean origin = false;
         while (id != 0 && visited.add(id)) {
             CallNode call = trace.calls.get(id);
-            if (call == null) { result.add(new StackLayer(id, null, "missing call")); break; }
+            if (call == null) { result.add(new StackLayer(id, null, "missing call", StackLayer.Relation.MISSING)); break; }
             boolean known = executing != null && executing.threadId != 0 && call.threadId != 0;
             if (known && !call.sameThread(executing)) origin = true;
             if (call.endSequence != 0 && call.endSequence < cursor.snapshotId) origin = true;
@@ -67,27 +67,33 @@ final class HistoryIndex {
                 : origin ? "async origin (causal)"
                 : !known ? "thread relation unknown"
                 : !cursor.stack.contains(id) ? "ancestor not in captured stack" : "stack";
-            result.add(new StackLayer(id, call, kind));
+            StackLayer.Relation relation = id == cursor.callId ? StackLayer.Relation.EXECUTING
+                : origin ? StackLayer.Relation.ASYNC_ORIGIN
+                : known && cursor.stack.contains(id) ? StackLayer.Relation.STACK : StackLayer.Relation.UNKNOWN;
+            result.add(new StackLayer(id, call, kind, relation));
             id = call.parentCallId;
         }
         if (id != 0 && visited.contains(id) && !result.isEmpty()
             && result.get(result.size() - 1).call != null) {
-            result.add(new StackLayer(id, null, "cyclic parent reference"));
+            result.add(new StackLayer(id, null, "cyclic parent reference", StackLayer.Relation.MISSING));
         }
         // Keep references that cannot be reconstructed from a damaged parent chain visible.
         for (Long captured : cursor.stack) {
             if (visited.add(captured)) result.add(new StackLayer(captured, trace.calls.get(captured),
-                "captured stack reference; parent chain incomplete"));
+                "captured stack reference; parent chain incomplete", StackLayer.Relation.UNKNOWN));
         }
         return List.copyOf(result);
     }
 
     static final class StackLayer {
+        enum Relation { EXECUTING, STACK, ASYNC_ORIGIN, UNKNOWN, MISSING }
         final long callId;
         final CallNode call;
         final String kind;
-        StackLayer(long callId, CallNode call, String kind) {
+        final Relation relation;
+        StackLayer(long callId, CallNode call, String kind, Relation relation) {
             this.callId = callId; this.call = call; this.kind = kind;
+            this.relation = relation;
         }
         @Override public String toString() {
             return "#" + callId + " " + (call == null ? "[missing]" : call.label() + " · " + call.threadLabel())

@@ -16,7 +16,7 @@ import com.intellij.psi.search.GlobalSearchScope;
 /** Resolves recorded JVM identities to current project source with explicit fallbacks. */
 final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
     private com.intellij.openapi.editor.markup.RangeHighlighter historicalMarker;
-    private long navigationVersion;
+    private volatile long navigationVersion;
     private final Project project;
     SourceResolver(Project project) { this.project = project; }
 
@@ -27,22 +27,46 @@ final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
 
     @Override public void navigate(CallNode call, int line, java.util.function.Consumer<String> result) {
         long version = ++navigationVersion;
-        // SwingWorker.done runs on Swing's EDT but is not an IntelliJ write-safe context.
-        com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() -> {
-            if (project.isDisposed() || version != navigationVersion) return;
-            try { result.accept(navigate(call, line)); }
-            catch (RuntimeException unavailable) { result.accept("Source navigation unavailable; recorded data remains readable"); }
-        }, com.intellij.openapi.application.ModalityState.NON_MODAL);
+        // Both viewers resolve indexed PSI in the background; only editor opening runs on EDT.
+        com.intellij.openapi.application.ReadAction.nonBlocking(() -> resolveSafely(call, line))
+            .coalesceBy(this)
+            .expireWhen(() -> project.isDisposed() || version != navigationVersion)
+            .finishOnUiThread(com.intellij.openapi.application.ModalityState.NON_MODAL, location -> {
+                if (project.isDisposed() || version != navigationVersion) return;
+                try { result.accept(open(location, line)); }
+                catch (RuntimeException unavailable) { result.accept("Source navigation unavailable; recorded data remains readable"); }
+            }).submit(com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService());
     }
 
     @Override public String navigate(CallNode call, int line) {
+        return open(resolveSafely(call, line), line);
+    }
+
+    private String open(Location resolved, int line) {
         clear();
-        if (com.intellij.openapi.project.DumbService.isDumb(project)) return "Source indexing in progress; recorded variables remain available";
+        if (resolved.descriptor() == null) return resolved.message();
+        OpenFileDescriptor location = resolved.descriptor();
+        com.intellij.openapi.editor.Editor editor = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
+            .openTextEditor(location, false);
+        if (editor != null && resolved.exactLine()) {
+            com.intellij.openapi.editor.markup.TextAttributes attributes = new com.intellij.openapi.editor.markup.TextAttributes();
+            attributes.setEffectColor(new com.intellij.ui.JBColor(0x947300, 0xD0AD50));
+            attributes.setEffectType(com.intellij.openapi.editor.markup.EffectType.BOXED);
+            historicalMarker = editor.getMarkupModel().addLineHighlighter(line - 1,
+                com.intellij.openapi.editor.markup.HighlighterLayer.ADDITIONAL_SYNTAX, attributes);
+            historicalMarker.setErrorStripeTooltip("ReDebug historical position · read-only · source version unverified");
+        }
+        return resolved.message();
+    }
+
+    /** Pure position resolution: no editor opening or historical marker mutation. Call under a read action. */
+    Location resolve(CallNode call, int line) {
+        if (com.intellij.openapi.project.DumbService.isDumb(project)) return new Location(null, "Source indexing in progress; recorded variables remain available", false);
         PsiClass type = JavaPsiFacade.getInstance(project).findClass(call.className,
             GlobalSearchScope.allScope(project));
         if (type == null && call.className.contains("$")) type = JavaPsiFacade.getInstance(project)
             .findClass(call.className.replace('$', '.'), GlobalSearchScope.allScope(project));
-        if (type == null) return "Source class not found: " + call.className;
+        if (type == null) return new Location(null, "Source class not found: " + call.className, false);
         PsiMethod method = null;
         PsiMethod[] candidates = "<init>".equals(call.methodName) ? type.getConstructors()
             : type.findMethodsByName(call.methodName, false);
@@ -50,7 +74,7 @@ final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
             if (call.descriptor.equals(descriptor(candidate))) { method = candidate; break; }
         }
         PsiFile file = type.getContainingFile();
-        if (file == null || file.getVirtualFile() == null) return "No source file for " + call.className;
+        if (file == null || file.getVirtualFile() == null) return new Location(null, "No source file for " + call.className, false);
         com.intellij.psi.PsiElement declaration = method == null ? type : method.getNavigationElement();
         int offset = declaration.getTextOffset();
         Document document = PsiDocumentManager.getInstance(project).getDocument(file);
@@ -65,22 +89,22 @@ final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
                 exactLine = true;
             }
         }
-        OpenFileDescriptor location = new OpenFileDescriptor(project, file.getVirtualFile(), offset);
-        com.intellij.openapi.editor.Editor editor = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
-            .openTextEditor(location, false);
-        if (editor != null && exactLine) {
-            com.intellij.openapi.editor.markup.TextAttributes attributes = new com.intellij.openapi.editor.markup.TextAttributes();
-            attributes.setEffectColor(new com.intellij.ui.JBColor(0x947300, 0xD0AD50));
-            attributes.setEffectType(com.intellij.openapi.editor.markup.EffectType.BOXED);
-            historicalMarker = editor.getMarkupModel().addLineHighlighter(line - 1,
-                com.intellij.openapi.editor.markup.HighlighterLayer.ADDITIONAL_SYNTAX, attributes);
-            historicalMarker.setErrorStripeTooltip("ReDebug historical position · read-only · source version unverified");
-        }
-        return method == null ? ("<init>".equals(call.methodName)
+        String message = method == null ? ("<init>".equals(call.methodName)
                 ? "Constructor source unavailable or implicit; opened class" : "Method overload not found; opened class")
             : exactLine ? "Opened recorded line " + line
             : line > 0 ? "Recorded line no longer belongs to the method; opened declaration"
             : "Opened method declaration";
+        return new Location(new OpenFileDescriptor(project, file.getVirtualFile(), offset), message, exactLine);
+    }
+
+    record Location(OpenFileDescriptor descriptor, String message, boolean exactLine) {}
+
+    Location resolveSafely(CallNode call, int line) {
+        try { return resolve(call, line); }
+        catch (com.intellij.openapi.progress.ProcessCanceledException cancelled) { throw cancelled; }
+        catch (RuntimeException unavailable) {
+            return new Location(null, "Source resolution unavailable; recorded variables remain readable", false);
+        }
     }
 
     private static String descriptor(PsiMethod method) {

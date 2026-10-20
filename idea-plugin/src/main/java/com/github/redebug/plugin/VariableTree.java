@@ -32,23 +32,9 @@ final class VariableTree {
         }
         return new LazyNode(label, result -> {
             if (depth >= 32) { result.add(new DefaultMutableTreeNode("[viewer depth limit]")); return; }
-            if (value.isJsonArray()) {
-                int index = 0;
-                for (JsonElement item : value.getAsJsonArray()) result.add(node("[" + index++ + "]", item, depth + 1));
-                return;
-            }
-            JsonObject object = value.getAsJsonObject();
-            if (object.has("type") && object.get("type").isJsonPrimitive()) {
-                if (object.has("fields") && object.get("fields").isJsonObject()) {
-                    for (Map.Entry<String, JsonElement> field : object.getAsJsonObject("fields").entrySet()) {
-                        result.add(node(field.getKey(), field.getValue(), depth + 1));
-                    }
-                }
-                if (object.has("items")) result.add(node("items", object.get("items"), depth + 1));
-                if (object.has("truncated") && object.get("truncated").isJsonPrimitive()
-                    && object.get("truncated").getAsBoolean()) result.add(new DefaultMutableTreeNode("[capture truncated]"));
-            } else {
-                for (Map.Entry<String, JsonElement> field : object.entrySet()) result.add(node(field.getKey(), field.getValue(), depth + 1));
+            for (Map.Entry<String, JsonElement> child : FrozenValue.children(value)) {
+                if ("[capture truncated]".equals(child.getKey())) result.add(new DefaultMutableTreeNode(child.getKey()));
+                else result.add(node(child.getKey(), child.getValue(), depth + 1));
             }
         });
     }

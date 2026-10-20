@@ -24,6 +24,10 @@ public final class ReDebugAgent {
     }
 
     private static void install(String arguments, Instrumentation instrumentation) {
+        System.err.println("[ReDebug] Runtime Java " + System.getProperty("java.version")
+            + "; agent=" + librarySource(ReDebugAgent.class)
+            + "; Byte Buddy=" + librarySource(AgentBuilder.class)
+            + "; ASM=" + librarySource(org.objectweb.asm.ClassReader.class));
         AgentConfig config = AgentConfig.parse(arguments);
         Recorder.initialize(config);
         ControlServer.start(config);
@@ -66,7 +70,9 @@ public final class ReDebugAgent {
                     return target
                         // Make wall-clock reads deterministic during replay. The replacement is
                         // limited to application bytecode, so the agent itself remains unaffected.
-                        .visit(MemberSubstitution.strict()
+                        // Unrelated bridge/signature-polymorphic calls may not resolve in
+                        // Byte Buddy's method graph. Preserve them instead of rejecting the class.
+                        .visit(MemberSubstitution.relaxed()
                             .method(named("currentTimeMillis").and(isDeclaredBy(System.class)).and(isStatic()))
                             .replaceWith(currentTimeMethod())
                             .on(isMethod()))
@@ -166,11 +172,21 @@ public final class ReDebugAgent {
                 public void onError(String typeName, ClassLoader classLoader, JavaModule module,
                                     boolean loaded, Throwable throwable) {
                     System.err.println("[ReDebug] Cannot instrument " + typeName + ": " + throwable);
+                    throwable.printStackTrace(System.err);
                 }
             });
 
         builder.installOn(instrumentation);
         System.err.println("[ReDebug] Agent ready on 127.0.0.1:" + config.controlPort);
+    }
+
+    private static String librarySource(Class<?> type) {
+        try {
+            java.security.CodeSource source = type.getProtectionDomain().getCodeSource();
+            return type.getName() + "@" + (source == null ? "unknown" : source.getLocation());
+        } catch (SecurityException restricted) {
+            return type.getName() + "@restricted";
+        }
     }
 
     private static java.lang.reflect.Method currentTimeMethod() {

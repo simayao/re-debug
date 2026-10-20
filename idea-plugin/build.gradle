@@ -36,6 +36,12 @@ tasks.named('buildSearchableOptions') {
     enabled = false
 }
 
+// A history debug session retains plugin frame/value classes until its tab is closed.
+// Restart the sandbox after rebuilding instead of attempting an unsafe dynamic unload.
+tasks.named('runIde') {
+    autoReloadPlugins = false
+}
+
 tasks.named('prepareSandbox') {
     dependsOn project(':agent').tasks.named('fatAgentJar')
     from(project(':agent').tasks.named('fatAgentJar')) {
@@ -69,6 +75,25 @@ tasks.withType(Test).configureEach {
     dependsOn project(':agent').tasks.named('fatAgentJar')
     doFirst {
         systemProperty 'redebug.history.agentJar', project(':agent').tasks.named('fatAgentJar').get().archiveFile.get().asFile.absolutePath
-        systemProperty 'redebug.history.classpath', sourceSets.test.runtimeClasspath.asPath
+        systemProperty 'redebug.history.classpath', project(':agent').tasks.named('fatAgentJar').get().archiveFile.get().asFile.absolutePath + File.pathSeparator + sourceSets.test.runtimeClasspath.asPath
+    }
+}
+
+// Validate installed IDEs without downloading their distributions.
+// Example: -PverifierIdePaths='/path/to/ideaIC|/Applications/IntelliJ IDEA.app/Contents'
+tasks.named('runPluginVerifier') {
+    verifierVersion = '1.411'
+    offline = project.gradle.startParameter.offline
+    if (providers.gradleProperty('verifierPath').isPresent()) {
+        verifierPath = providers.gradleProperty('verifierPath').get()
+    }
+    if (providers.gradleProperty('verifierIdePaths').isPresent()) {
+        localPaths = providers.gradleProperty('verifierIdePaths').get().split('\\|').collect { file(it) }
+    }
+    if (providers.gradleProperty('verifierRuntime').isPresent()) {
+        runtimeDir = providers.gradleProperty('verifierRuntime').get()
+    }
+    if (providers.gradleProperty('verifierLayoutClasspath').isPresent()) {
+        freeArgs.addAll('-missing-layout-classpath-file', providers.gradleProperty('verifierLayoutClasspath').get())
     }
 }

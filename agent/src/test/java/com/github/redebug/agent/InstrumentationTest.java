@@ -68,6 +68,25 @@ final class InstrumentationTest {
     }
 
     private Path runProbe(String includeOption, String mainClass) throws Exception {
+        return runProbe(includeOption, mainClass, false);
+    }
+
+    @Test
+    void unresolvedUnrelatedCallsDoNotPreventTimeCaptureOrLineTracing() throws Exception {
+        Path recording = runProbe(";include64=Zml4dHVyZQ", "fixture.MethodResolutionProbe");
+        assertTrue(Files.size(recording.resolve("snapshots.jsonl")) > 0);
+        assertTrue(new String(Files.readAllBytes(recording.resolve("interactions.jsonl")), StandardCharsets.UTF_8)
+            .contains("\"category\":\"TIME\""));
+    }
+
+    @Test
+    void realAgentCapturesLinesWhenHostProvidesOldAsm() throws Exception {
+        Path recording = runProbe(";include64=Zml4dHVyZQ", "fixture.OldAsmCompatibilityProbe", true);
+        assertTrue(Files.size(recording.resolve("snapshots.jsonl")) > 0,
+            "Line snapshots must remain available with ASM 7 on the host classpath");
+    }
+
+    private Path runProbe(String includeOption, String mainClass, boolean oldHostAsm) throws Exception {
         Path output = temporary.resolve("recordings");
         Path log = temporary.resolve("process.log");
         String encoded = Base64.getUrlEncoder().withoutPadding()
@@ -75,7 +94,9 @@ final class InstrumentationTest {
         String options = "output64=" + encoded + includeOption + ";port=0;token=probe";
         Process process = new ProcessBuilder(Paths.get(System.getProperty("java.home"), "bin", "java").toString(),
             "-Xverify:all", "-javaagent:" + System.getProperty("redebug.test.agentJar") + "=" + options,
-            "-cp", System.getProperty("redebug.test.classpath"), mainClass)
+            "-cp", (oldHostAsm ? System.getProperty("redebug.test.hostAsm") + java.io.File.pathSeparator : "")
+                + System.getProperty("redebug.test.agentJar") + java.io.File.pathSeparator
+                + System.getProperty("redebug.test.classpath"), mainClass)
             .redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             assertTrue(process.waitFor(30, TimeUnit.SECONDS), "probe timed out");

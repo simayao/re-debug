@@ -12,16 +12,7 @@ public class HistoryPerformanceTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
     @Test public void eventLimitRecordingLoadsOffTheEventThreadAndSupportsRandomJumps() throws Exception {
         Path p = temporary.newFolder().toPath();
-        Files.writeString(p.resolve("recording.json"), "{\"schemaVersion\":2}");
-        try (BufferedWriter calls = Files.newBufferedWriter(p.resolve("calls.jsonl"));
-             BufferedWriter frames = Files.newBufferedWriter(p.resolve("snapshots.jsonl"))) {
-            for (int c = 1; c <= 5000; c++) {
-                calls.write("{\"kind\":\"CALL_START\",\"callId\":" + c + ",\"threadId\":1,\"className\":\"fixture.Service\",\"methodName\":\"load\"}\n");
-                calls.write("{\"kind\":\"CALL_END\",\"callId\":" + c + "}\n");
-            }
-            for (int i = 0; i < 190000; i++) frames.write("{\"snapshotId\":" + (10001 + i) + ",\"callId\":" + (i % 5000 + 1)
-                + ",\"line\":20,\"stack\":[" + (i % 5000 + 1) + "],\"variables\":[{\"name\":\"i\",\"value\":" + i + "}]}\n");
-        }
+        writeRecording(p);
         HistoryDebugPanel[] panel = new HistoryDebugPanel[1];
         CountDownLatch loaded = new CountDownLatch(1), eventThreadResponsive = new CountDownLatch(1);
         long start = System.nanoTime();
@@ -50,4 +41,17 @@ public class HistoryPerformanceTest {
                 Runtime.getRuntime().maxMemory() / 1048576d);
         } finally { if (panel[0] != null) SwingUtilities.invokeAndWait(panel[0]::close); }
     }
+    static void writeRecording(Path p) throws Exception {
+        Files.writeString(p.resolve("recording.json"), "{\"schemaVersion\":2}");
+        try (BufferedWriter calls = Files.newBufferedWriter(p.resolve("calls.jsonl"));
+             BufferedWriter frames = Files.newBufferedWriter(p.resolve("snapshots.jsonl"))) {
+            for (int c = 1; c <= 5000; c++) {
+                calls.write("{\"kind\":\"CALL_START\",\"callId\":" + c + ",\"threadId\":1,\"className\":\"fixture.Service\",\"methodName\":\"load\"}\n");
+                calls.write("{\"kind\":\"CALL_END\",\"callId\":" + c + "}\n");
+            }
+            for (int i = 0; i < 190000; i++) frames.write("{\"snapshotId\":" + (10001 + i) + ",\"callId\":" + (i % 5000 + 1)
+                + ",\"line\":20,\"stack\":[" + (i % 5000 + 1) + "],\"variables\":[{\"name\":\"i\",\"value\":" + i + "}]}\n");
+        }
+    }
+
 }

@@ -71,6 +71,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
             return writer.toByteArray();
         } catch (Throwable failure) {
             System.err.println("[ReDebug] Line instrumentation degraded for " + dotted + ": " + failure);
+            failure.printStackTrace(System.err);
             return null;
         }
     }

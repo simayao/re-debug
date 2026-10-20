@@ -21,6 +21,8 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 - 记录应用方法的 `CALL_START`、`CALL_END`、`CALL_THROW` 事件和稳定调用 ID。
 - 按源码行记录当时可见的参数、局部变量和受限对象快照；对象值在采集时冻结，后续修改不会改变历史帧。
 - 在 `Read-only debug` 中以调用图、历史调用栈、请求级帧时间轴和变量树浏览离线记录。
+- 通过 `Open in IDEA Debugger` 将当前快照打开到 IDEA 原生 Debug 工具窗口，使用原生 Frames、Variables 和源码定位。
+- 原生会话的 `History navigation` 页支持快照 ID 跳转、前后浏览、范围与筛选；父栈层显示其最近采集值的来源。
 - 按快照 ID 直接跳转，按整个请求、当前线程或当前调用前后浏览，并按类/方法、源码行筛选。
 - 点击父栈层查看它最近一次已采集的变量，显示来源快照及时间差；跨线程祖先标为异步来源。
 - 打开、刷新和阅读历史记录不访问 Agent 或业务服务，应用停止后仍可使用。
@@ -69,7 +71,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 3. 选择：
 
    ```text
-   idea-plugin/build/distributions/idea-plugin-0.1.0-SNAPSHOT.zip
+   idea-plugin/build/distributions/idea-plugin-0.2.0-SNAPSHOT.zip
    ```
 
 4. 重启 IDEA。
@@ -97,6 +99,14 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 10. 需要真实重新执行请求时，进入 `Online operations`，点击 `Resend HTTP request`；
     `Record + resend HTTP request` 会重新录制，IDEA Debug 启动的应用也会命中真实断点。
 
+也可以在选中快照后点击 `Open in IDEA Debugger`。原生 Debug 窗口中的 Frames 和 Variables
+展示录制数据；`History navigation` 页控制历史位置。该会话无需运行目标 JVM，不提供 Java
+表达式求值、变量修改或真实继续执行。原生单步按钮暂不映射历史导航，请使用历史 Previous/Next。
+同一入口也可通过 Tools 菜单或 Find Action 中的 `Open ReDebug History in IDEA Debugger` 调用。
+
+需要更复杂的测试数据时，使用 [复杂订单调试场景](docs/complex-debug-scenario.zh-CN.md)：
+包含循环、递归、异步、异常恢复、真实本地 SQL 与可计数 HTTP，并提供六场景自动录制脚本。
+
 完整操作说明见
 [中文使用指南](docs/usage-guide.zh-CN.md)。
 
@@ -117,8 +127,8 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 ### 构建产物
 
 ```text
-agent/build/libs/redebug-agent-0.1.0-SNAPSHOT-all.jar
-idea-plugin/build/distributions/idea-plugin-0.1.0-SNAPSHOT.zip
+agent/build/libs/redebug-agent-0.2.0-SNAPSHOT-all.jar
+idea-plugin/build/distributions/idea-plugin-0.2.0-SNAPSHOT.zip
 ```
 
 通常只需要安装插件 ZIP。插件包中已经包含 `redebug-agent.jar`，不需要单独

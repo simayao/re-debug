@@ -44,8 +44,8 @@ cd "$ROOT"
 ./gradlew :agent:fatAgentJar >/dev/null
 mvn -q -f sample-app/pom.xml -DskipTests package
 
-AGENT="$ROOT/agent/build/libs/redebug-agent-0.1.0-SNAPSHOT-all.jar"
-APP="$ROOT/sample-app/target/redebug-sample-app-0.1.0-SNAPSHOT.jar"
+AGENT="$ROOT/agent/build/libs/redebug-agent-0.2.0-SNAPSHOT-all.jar"
+APP="$ROOT/sample-app/target/redebug-sample-app-0.2.0-SNAPSHOT.jar"
 OPTIONS="output64=$(encode "$OUTPUT_DIR");include64=$(encode "com.github.redebug.sample");port=$CONTROL_PORT;token=$TOKEN;stackMode=trace;maxBodyBytes=1048576;maxEvents=200000"
 
 if [[ "${REDEBUG_DISABLE_AGENT:-0}" == "1" ]]; then
