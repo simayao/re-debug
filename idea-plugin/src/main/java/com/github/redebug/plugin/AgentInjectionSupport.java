@@ -38,15 +38,20 @@ final class AgentInjectionSupport {
 
         String options = "output64=" + encode(recorderSettings.outputDirectoryPath().toString())
             + ";include64=" + encode(settings.includePackages)
-            + ";port=" + settings.controlPort
+            + ";port=" + (settings.automaticControlPort ? 0 : settings.controlPort)
+            + ";runName64=" + encode(runConfiguration.getName())
             + ";token=" + settings.token
             + ";stackMode=" + settings.stackMode
             + ";maxBodyBytes=" + settings.maxBodyBytes
             + ";maxEvents=" + settings.maxEvents;
         options += ";maxRecordingBytes=" + settings.maxRecordingBytes;
         options += ";asyncWaitMillis=" + settings.asyncWaitMillis + ";maxAsyncTasks=" + settings.maxAsyncTasks;
+        Path sources = LaunchSources.capture(runConfiguration.getProject(), settings.includePackages);
+        if (sources != null) options += ";sourceIndex64=" + encode(sources.toString());
+        options += ";redactedFields64=" + encode(settings.redactedFields) + ";redactJdbcParameters=" + settings.redactJdbcParameters;
         String argument = AGENT_PREFIX + agent.toAbsolutePath() + "=" + options;
-        System.err.println("[ReDebug] Injecting agent for " + runConfiguration.getName() + ": " + argument);
+        System.err.println("[ReDebug] Injecting agent for " + runConfiguration.getName()
+            + "; control=127.0.0.1:" + settings.controlPort + "; stackMode=" + settings.stackMode);
         javaParameters.getVMParametersList().add(argument);
         return true;
     }

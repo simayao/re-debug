@@ -11,7 +11,7 @@ final class WrappingFlowLayout extends FlowLayout {
 
     private Dimension measure(Container target, boolean minimum) {
         synchronized (target.getTreeLock()) {
-            int width = target.getWidth();
+            int width = target.getParent() == null ? target.getWidth() : target.getParent().getWidth();
             Container ancestor = target.getParent();
             while (width <= 0 && ancestor != null) { width = ancestor.getWidth(); ancestor = ancestor.getParent(); }
             if (width <= 0) width = 360;

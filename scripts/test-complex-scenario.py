@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -59,7 +60,8 @@ def main():
         subprocess.run([str(ROOT / "gradlew"), ":agent:fatAgentJar", "--offline"], cwd=ROOT, check=True)
         subprocess.run(["mvn", "-q", "-f", "sample-app/pom.xml", "-DskipTests", "package"], cwd=ROOT, check=True)
     agent = ROOT / f"agent/build/libs/redebug-agent-{version}-all.jar"
-    app = ROOT / f"sample-app/target/redebug-sample-app-{version}.jar"
+    sample_version = ET.parse(ROOT / "sample-app/pom.xml").getroot().find("{http://maven.apache.org/POM/4.0.0}version").text
+    app = ROOT / f"sample-app/target/redebug-sample-app-{sample_version}.jar"
     assert agent.is_file() and app.is_file(), "Build the Agent and sample application first"
     output = Path(tempfile.mkdtemp(prefix="redebug-complex-"))
     recordings = output / "recordings"

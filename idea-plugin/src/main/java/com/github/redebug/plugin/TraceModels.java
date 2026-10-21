@@ -56,6 +56,8 @@ final class CallNode {
     long durationNanos;
     boolean failed;
     String failureMessage = "";
+    String sourceHash = "";
+    String sourcePath = "";
     final List<Long> children = new ArrayList<Long>();
 
     CallNode(long callId, long parentCallId, String className, String methodName,
@@ -104,7 +106,7 @@ final class FrameSnapshot {
         this.line = line;
         this.offsetNanos = offsetNanos;
         this.stack = List.copyOf(stack);
-        this.variables = List.copyOf(variables);
+        this.variables = variables instanceof SnapshotVariables ? variables : List.copyOf(variables);
     }
 
     @Override public String toString() { return line < 0 ? "method entry" : "line " + line; }

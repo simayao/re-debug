@@ -26,6 +26,7 @@ public final class RequestCapture {
     private final String url;
     private final Map<String, List<String>> headers;
     private final boolean metadataTruncated;
+    private boolean redacted;
 
     private RequestCapture(Object wrappedRequest, BodyBuffer body, String method, String url,
                            Map<String, List<String>> headers, boolean metadataTruncated) {
@@ -49,10 +50,18 @@ public final class RequestCapture {
 
     RequestCapture freeze(int bodyLimit) {
         byte[] bytes = body.bytes();
+        String contentType = "";
+        for (Map.Entry<String, List<String>> entry : headers.entrySet())
+            if ("content-type".equalsIgnoreCase(entry.getKey()) && !entry.getValue().isEmpty()) contentType = entry.getValue().get(0);
+        byte[] sanitized = Recorder.redaction().body(bytes, contentType);
+        int query = url.indexOf('?');
+        String sanitizedUrl = query < 0 ? url : url.substring(0, query + 1) + Recorder.redaction().query(url.substring(query + 1));
         BodyBuffer frozen = new BodyBuffer(bodyLimit);
-        frozen.append(bytes, 0, bytes.length);
+        frozen.append(sanitized, 0, sanitized.length);
         if (body.truncated()) frozen.truncated = true;
-        return new RequestCapture(null, frozen, method, url, headers, metadataTruncated);
+        RequestCapture copy = new RequestCapture(null, frozen, method, sanitizedUrl, headers, metadataTruncated);
+        copy.redacted = redacted || !java.util.Arrays.equals(bytes, sanitized) || !url.equals(sanitizedUrl);
+        return copy;
     }
 
     public Object wrappedRequest() { return wrappedRequest; }
@@ -62,6 +71,7 @@ public final class RequestCapture {
     byte[] body() { return body.bytes(); }
     boolean metadataTruncated() { return metadataTruncated; }
     boolean bodyTruncated() { return body.truncated(); }
+    boolean redacted() { return redacted; }
 
     private static Object createWrapper(Object request, BodyBuffer body) {
         if (request == null) return null;
@@ -189,13 +199,13 @@ public final class RequestCapture {
     }
 
     private static boolean isSensitive(String name) {
-        return "authorization".equalsIgnoreCase(name)
+        return Recorder.redaction().sensitive(name) || "authorization".equalsIgnoreCase(name)
             || "proxy-authorization".equalsIgnoreCase(name)
             || "cookie".equalsIgnoreCase(name)
             || "set-cookie".equalsIgnoreCase(name);
     }
 
-    private static String invokeString(Object target, String name) {
+    static String invokeString(Object target, String name) {
         Object value = invoke(target, name);
         return value == null ? "" : String.valueOf(value);
     }
@@ -204,7 +214,7 @@ public final class RequestCapture {
         return invoke(target, name, new Class<?>[0], new Object[0]);
     }
 
-    private static Object invoke(Object target, String name, Class<?>[] parameterTypes, Object[] arguments) {
+    static Object invoke(Object target, String name, Class<?>[] parameterTypes, Object[] arguments) {
         if (target == null) return null;
         try {
             Method method = target.getClass().getMethod(name, parameterTypes);

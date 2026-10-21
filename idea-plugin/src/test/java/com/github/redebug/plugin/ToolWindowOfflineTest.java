@@ -48,7 +48,16 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
             panel.history().jump(5); panel.history().observe(1);
             assertEquals(5, panel.history().session().cursor().snapshotId);
             assertEquals(0, onlineCalls.get());
+            JTextField search = field(panel.component(), "Search recordings");
+            assertNotNull(search);
+            search.setText("no-such-recording");
+            assertNull(panel.history().session());
+            assertFalse(button(panel.component(), "Open in IDEA Debugger").isEnabled());
+            search.setText("post"); awaitLoaded(panel);
+            assertEquals(2, panel.history().session().cursor().snapshotId);
+            assertEquals(0, onlineCalls.get());
             panel.component().setSize(480, 820);
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
             for (int pass = 0; pass < 4; pass++) layout(panel.component());
             assertFullyInsideRow(button(panel.component(), "Filter"));
             assertFullyInsideRow(button(panel.component(), "Cancel loading"));
@@ -96,6 +105,13 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
         for (Component child : parent.getComponents()) {
             if (child instanceof JButton b && text.equals(b.getText())) return b;
             if (child instanceof Container c) { JButton found = button(c, text); if (found != null) return found; }
+        }
+        return null;
+    }
+    private static JTextField field(Container parent, String accessibleName) {
+        for (Component child : parent.getComponents()) {
+            if (child instanceof JTextField field && accessibleName.equals(field.getAccessibleContext().getAccessibleName())) return field;
+            if (child instanceof Container container) { JTextField field = field(container, accessibleName); if (field != null) return field; }
         }
         return null;
     }

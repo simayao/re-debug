@@ -58,6 +58,15 @@ public final class RecorderSettings implements PersistentStateComponent<Recorder
         public String includePackages = "";
         public String replayBaseUrl = "";
         public String stackMode = "trace";
+        public String requestMethod = "";
+        public String requestPath = "";
+        public String requestHeader = "";
+        public String requestHeaderValue = "";
+        public String historicalSourceRoot = "";
+        public boolean automaticControlPort = true;
+        public String selectedAgentInstance = "";
+        public String redactedFields = "";
+        public boolean redactJdbcParameters = true;
         public int controlPort = 63343;
         public int maxBodyBytes = 1024 * 1024;
         public int maxEvents = 200_000;

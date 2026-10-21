@@ -109,6 +109,80 @@ final class HistorySession {
         select(visible.get(Math.max(0, Math.min(visible.size() - 1, position))), true);
     }
     void first() { if (!visible.isEmpty()) select(visible.get(0), true); }
+    boolean nextChange(String variable) {
+        FrameSnapshot baseline = observedSnapshot();
+        if (baseline == null || variable.trim().isEmpty()) return false;
+        String name = variable.trim();
+        CapturedValue before = baseline.variables.stream().filter(value -> value.name.equals(name)).findFirst().orElse(null);
+        if (before == null) return false;
+        for (FrameSnapshot frame : index.call(observedCallId)) {
+            HistoryIndex.checkCancelled();
+            if (frame.snapshotId <= cursor.snapshotId) continue;
+            CapturedValue after = frame.variables.stream().filter(value -> value.name.equals(name)).findFirst().orElse(null);
+            if (after != null && !Objects.equals(before.value, after.value)) return jump(frame.snapshotId);
+        }
+        return false;
+    }
+
+    boolean stepOver() {
+        if (cursor == null) return false;
+        for (FrameSnapshot frame : index.call(cursor.callId)) {
+            if (frame.snapshotId > cursor.snapshotId) return jump(frame.snapshotId);
+        }
+        return stepOut();
+    }
+
+    boolean stepOut() {
+        if (cursor == null) return false;
+        CallNode call = index.trace.calls.get(cursor.callId);
+        CallNode parent = call == null ? null : index.trace.calls.get(call.parentCallId);
+        if (parent == null || !call.sameThread(parent)) return false;
+        for (FrameSnapshot frame : index.call(parent.callId)) {
+            if (frame.snapshotId > cursor.snapshotId) return jump(frame.snapshotId);
+        }
+        return false;
+    }
+
+    boolean nextException() {
+        long position = cursor == null ? 0 : cursor.snapshotId;
+        CallNode failure = index.trace.calls.values().stream()
+            .filter(call -> call.failed && call.endSequence > position
+                && index.atOrBefore(call.callId, call.endSequence) != null
+                && index.atOrBefore(call.callId, call.endSequence).snapshotId > position)
+            .min(Comparator.comparingLong(call -> call.endSequence)).orElse(null);
+        if (failure == null) return false;
+        FrameSnapshot frame = index.atOrBefore(failure.callId, failure.endSequence);
+        // The throw event itself has no line snapshot; show the last captured state of that call.
+        return frame != null && frame.snapshotId != position && jump(frame.snapshotId);
+    }
+
+    String differences() {
+        FrameSnapshot current = observedSnapshot();
+        if (current == null) return "Variables not captured";
+        FrameSnapshot previous = index.atOrBefore(observedCallId, current.snapshotId - 1);
+        if (previous == null) return "No earlier snapshot in this invocation";
+        Map<String, com.google.gson.JsonElement> before = new LinkedHashMap<>(), after = new LinkedHashMap<>();
+        for (CapturedValue value : previous.variables) before.put(value.name, value.value);
+        for (CapturedValue value : current.variables) after.put(value.name, value.value);
+        Set<String> names = new LinkedHashSet<>(before.keySet()); names.addAll(after.keySet());
+        StringBuilder result = new StringBuilder("Captured differences #" + previous.snapshotId + " → #" + current.snapshotId
+            + " (same invocation; omitted data is unknown)\n");
+        int changed = 0;
+        for (String name : names) {
+            if (before.containsKey(name) == after.containsKey(name) && Objects.equals(before.get(name), after.get(name))) continue;
+            changed++;
+            result.append(name).append(": ").append(before.containsKey(name) ? compact(before.get(name)) : "[not captured]")
+                .append(" → ").append(after.containsKey(name) ? compact(after.get(name)) : "[not captured]").append('\n');
+        }
+        if (changed == 0) result.append("No captured differences");
+        return result.toString();
+    }
+
+    private static String compact(com.google.gson.JsonElement value) {
+        String text = value == null ? "null" : value.toString();
+        return text.length() > 1000 ? text.substring(0, 1000) + "… [preview truncated]" : text;
+    }
+
     void last() { if (!visible.isEmpty()) select(visible.get(visible.size() - 1), true); }
     void back() { if (!back.isEmpty()) { long id = back.pop(); jumpWithoutHistory(id); } }
     private void jumpWithoutHistory(long id) {

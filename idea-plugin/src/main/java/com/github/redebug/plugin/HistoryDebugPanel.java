@@ -21,11 +21,14 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     private final DefaultListModel<HistoryIndex.StackLayer> stackModel = new DefaultListModel<>();
     private final JList<HistoryIndex.StackLayer> stack = new JList<>(stackModel);
     private final JTree variables = new JTree(VariableTree.model(List.of()));
-    private final JLabel banner = new JLabel("Read-only debug · Browsing recorded data · No request execution");
+    private final JLabel banner = ReDebugUi.hint("Read-only history · Recorded data");
     private final JLabel position = new JLabel("Select a recording");
     private final JLabel provenance = new JLabel("Variables not captured");
     private final JLabel navigation = new JLabel("Source is resolved against the current checkout; version is unverified.");
     private final JTextArea diagnostics = new JTextArea(2, 50);
+    private final JScrollPane diagnosticsScroll = ReDebugUi.scroll(diagnostics);
+    private final JTextArea differences = new JTextArea();
+    private final JTabbedPane timeline = new JTabbedPane();
     private final JTextField jumpId = new JTextField(8);
     private final JTextField filter = new JTextField(16);
     private final JTextField line = new JTextField(5);
@@ -33,16 +36,20 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     private HistorySession session;
     private List<FrameSnapshot> displayed = List.of();
     private SwingWorker<?, ?> worker;
+    private SwingWorker<?, ?> variableWorker;
+    private SwingWorker<String, Void> differenceWorker;
     private long version;
     private boolean updating;
     private boolean closed;
 
     HistoryDebugPanel(SourceNavigation source, Consumer<Long> selectedCall) {
         super(new BorderLayout(4, 4));
+        setBorder(BorderFactory.createEmptyBorder(6, 4, 4, 4));
+        ReDebugUi.scope(scope);
         this.source = source; this.selectedCall = selectedCall;
-        JPanel heading = new JPanel();
-        heading.setLayout(new BoxLayout(heading, BoxLayout.Y_AXIS));
+        JPanel heading = ReDebugUi.stack();
         banner.setToolTipText(banner.getText());
+        banner.setBorder(BorderFactory.createEmptyBorder(2, 6, 4, 6));
         heading.add(banner);
         JPanel actions = new JPanel(new WrappingFlowLayout());
         button(actions, "First", this::first);
@@ -53,18 +60,35 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         actions.add(scope);
         heading.add(actions);
         JPanel jump = new JPanel(new WrappingFlowLayout());
-        jump.add(new JLabel("Snapshot ID")); jump.add(jumpId);
+        jump.add(ReDebugUi.label("Snapshot ID", jumpId)); jump.add(jumpId);
         button(jump, "Jump", this::jumpFromField);
         button(jump, "Cancel loading", this::cancelLoading);
         heading.add(jump);
         JPanel search = new JPanel(new WrappingFlowLayout());
-        search.add(new JLabel("Class / method")); search.add(filter);
-        search.add(new JLabel("Line")); search.add(line);
+        search.add(ReDebugUi.label("Class / method", filter)); search.add(filter);
+        search.add(ReDebugUi.label("Line", line)); search.add(line);
         button(search, "Filter", this::applyFilter);
-        heading.add(search);
+        JPanel debugging = new JPanel(new WrappingFlowLayout());
+        JTextField variable = new JTextField(12);
+        button(debugging, "Step over", () -> transform(HistorySession::stepOver));
+        button(debugging, "Step out", () -> transform(HistorySession::stepOut));
+        button(debugging, "Next exception", () -> transform(HistorySession::nextException));
+        debugging.add(ReDebugUi.label("Variable", variable)); debugging.add(variable);
+        button(debugging, "Next change", () -> { String name = variable.getText(); transform(copy -> copy.nextChange(name)); });
+        button(debugging, "Captured differences", this::showDifferences);
+        JPanel extra = ReDebugUi.stack();
+        extra.add(search); extra.add(debugging);
+        JScrollPane extraScroll = new JScrollPane(extra, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        extraScroll.setBorder(BorderFactory.createEmptyBorder());
+        extraScroll.setPreferredSize(new Dimension(320, 140));
+        extraScroll.setVisible(false);
+        jump.add(ReDebugUi.disclosure("Filters and debug navigation", extraScroll, heading));
+        heading.add(extraScroll);
+        position.setBorder(BorderFactory.createEmptyBorder(3, 6, 5, 6));
+        position.addPropertyChangeListener("text", event -> position.setToolTipText(position.getText()));
         heading.add(position);
         add(heading, BorderLayout.NORTH);
-        setMinimumSize(new Dimension(320, 300));
+        setMinimumSize(new Dimension(220, 180));
         frames.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         stack.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         frames.setCellRenderer(new DefaultListCellRenderer() {
@@ -80,24 +104,40 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
             }
         });
         // Avoid measuring every row in a large recording on the event thread.
-        frames.setFixedCellHeight(24); frames.setFixedCellWidth(700);
+        frames.setFixedCellHeight(26); frames.setFixedCellWidth(700);
         variables.setRootVisible(false); variables.setShowsRootHandles(true);
         JPanel values = new JPanel(new BorderLayout());
+        provenance.setBorder(BorderFactory.createEmptyBorder(3, 6, 5, 6));
         values.add(provenance, BorderLayout.NORTH);
-        values.add(new JScrollPane(variables), BorderLayout.CENTER);
-        JSplitPane lower = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, new JScrollPane(stack), values);
-        lower.setResizeWeight(0.4);
+        values.add(ReDebugUi.scroll(variables), BorderLayout.CENTER);
+        JSplitPane lower = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, ReDebugUi.section("Call stack", ReDebugUi.scroll(stack)), ReDebugUi.section("Variables", values));
+        lower.setResizeWeight(0.35);
+        lower.setBorder(BorderFactory.createEmptyBorder());
         lower.getLeftComponent().setMinimumSize(new Dimension(90, 60));
         values.setMinimumSize(new Dimension(120, 60));
         lower.setPreferredSize(new Dimension(320, 200));
-        JSplitPane body = new JSplitPane(JSplitPane.VERTICAL_SPLIT, new JScrollPane(frames), lower);
+        timeline.addTab("Snapshots", ReDebugUi.scroll(frames));
+        ReDebugUi.readOnly(differences); differences.setLineWrap(true); differences.setWrapStyleWord(true);
+        differences.setText("Use Captured differences in Filters and debug navigation to compare snapshots.");
+        timeline.addTab("Changes", ReDebugUi.scroll(differences));
+        timeline.addChangeListener(event -> { if (timeline.getSelectedIndex() == 1) loadDifferences(); });
+        JSplitPane body = new JSplitPane(JSplitPane.VERTICAL_SPLIT, timeline, lower);
+        body.setBorder(BorderFactory.createEmptyBorder());
         body.setResizeWeight(0.5);
         body.getTopComponent().setPreferredSize(new Dimension(320, 130));
         body.getTopComponent().setMinimumSize(new Dimension(100, 70));
         add(body, BorderLayout.CENTER);
         JPanel foot = new JPanel(new BorderLayout());
-        diagnostics.setEditable(false); diagnostics.setLineWrap(true); diagnostics.setWrapStyleWord(true);
-        foot.add(new JScrollPane(diagnostics), BorderLayout.CENTER); foot.add(navigation, BorderLayout.SOUTH);
+        ReDebugUi.readOnly(diagnostics); diagnostics.setLineWrap(true); diagnostics.setWrapStyleWord(true);
+        diagnosticsScroll.setVisible(false);
+        diagnostics.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            private void update() { diagnosticsScroll.setVisible(!diagnostics.getText().isBlank()); foot.revalidate(); }
+            public void insertUpdate(javax.swing.event.DocumentEvent event) { update(); }
+            public void removeUpdate(javax.swing.event.DocumentEvent event) { update(); }
+            public void changedUpdate(javax.swing.event.DocumentEvent event) { update(); }
+        });
+        navigation.setBorder(BorderFactory.createEmptyBorder(4, 6, 0, 6));
+        foot.add(diagnosticsScroll, BorderLayout.CENTER); foot.add(navigation, BorderLayout.SOUTH);
         add(foot, BorderLayout.SOUTH);
         frames.addListSelectionListener(event -> {
             if (!updating && !event.getValueIsAdjusting() && session != null && frames.getSelectedValue() != null) {
@@ -165,11 +205,17 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
             frames.setModel(new FramesModel(displayed)); stackModel.clear();
             variables.setModel(VariableTree.model(List.of()));
             filter.setText(""); line.setText(""); jumpId.setText(""); scope.setSelectedItem(HistorySession.Scope.REQUEST);
+            differences.setText(""); timeline.setSelectedIndex(0);
             diagnostics.setText(""); position.setText("Select a recording"); provenance.setText("Variables not captured");
             navigation.setText("Source is resolved against the current checkout; version is unverified.");
         } finally { updating = false; }
     }
-    private void cancelWork() { version++; if (worker != null) { worker.cancel(true); worker = null; } }
+    private void cancelWork() {
+        version++;
+        if (worker != null) { worker.cancel(true); worker = null; }
+        if (variableWorker != null) { variableWorker.cancel(true); variableWorker = null; }
+        if (differenceWorker != null) { differenceWorker.cancel(true); differenceWorker = null; }
+    }
     void cancelLoading() { cancelWork(); position.setText("Loading cancelled; current history retained"); }
     @Override public void close() { reset(); closed = true; }
 
@@ -235,6 +281,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
             if (displayed != session.visible()) {
                 displayed = session.visible(); frames.setModel(new FramesModel(displayed));
             }
+            differences.setText("Use Captured differences to compare the current snapshot with its previous captured state.");
             FrameSnapshot cursor = session.cursor();
             int row = cursor == null ? -1 : java.util.Collections.binarySearch(displayed, cursor,
                 java.util.Comparator.comparingLong(frame -> frame.snapshotId));
@@ -249,7 +296,20 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
                 + " · observing call #" + session.observedCallId()) + " · " + displayed.size() + " visible snapshots"
                 + (cursor != null && row < 0 ? " · cursor outside filter" : ""));
             FrameSnapshot observed = session.observedSnapshot();
-            variables.setModel(VariableTree.model(observed == null ? List.of() : observed.variables));
+            if (variableWorker != null) variableWorker.cancel(true);
+            variables.setModel(VariableTree.model(List.of()));
+            long token = version;
+            if (observed != null) {
+                variableWorker = new SwingWorker<javax.swing.tree.DefaultTreeModel, Void>() {
+                    @Override protected javax.swing.tree.DefaultTreeModel doInBackground() { return VariableTree.model(observed.variables); }
+                    @Override protected void done() {
+                        if (closed || isCancelled() || token != version || session.observedSnapshot() != observed) return;
+                        try { variables.setModel(get()); }
+                        catch (Exception failure) { diagnostics.setText("Recorded variables unavailable: " + failure.getMessage()); }
+                    }
+                };
+                variableWorker.execute();
+            }
             String details = observed == null ? "Variables not captured for this stack layer"
                 : (cursor != null && observed.snapshotId == cursor.snapshotId ? "Captured state" : "Latest previously captured state")
                     + " · snapshot #" + observed.snapshotId + " · +" + observed.offsetNanos + " ns · " + observed
@@ -270,7 +330,30 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
             } else navigation.setText("Historical source unavailable; captured data remains readable");
             navigation.setToolTipText(navigation.getText());
             selectedCall.accept(session.observedCallId());
+            if (timeline.getSelectedIndex() == 1) loadDifferences();
         } finally { updating = false; }
+    }
+
+    private void showDifferences() {
+        if (timeline.getSelectedIndex() != 1) timeline.setSelectedIndex(1);
+        else loadDifferences();
+    }
+
+    private void loadDifferences() {
+        if (session == null) return;
+        if (differenceWorker != null) differenceWorker.cancel(true);
+        HistorySession copy = session.copy(); long token = version;
+        differences.setText("Loading captured differences…");
+        SwingWorker<String, Void> task = new SwingWorker<>() {
+            @Override protected String doInBackground() { return copy.differences(); }
+            @Override protected void done() {
+                if (closed || isCancelled() || token != version) return;
+                try {
+                    differences.setText(get()); differences.setCaretPosition(0);
+                } catch (Exception failure) { loadFailure(failure); }
+            }
+        };
+        differenceWorker = task; task.execute();
     }
 
     // Package-visible state used by offline integration tests without any IDE or target JVM.

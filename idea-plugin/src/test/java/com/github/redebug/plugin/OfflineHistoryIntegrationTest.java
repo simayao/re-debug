@@ -54,7 +54,11 @@ public class OfflineHistoryIntegrationTest {
             } finally { target.destroyForcibly(); }
             assertFalse(target.isAlive()); assertEquals(1, requests.get()); assertDatabase(database);
             Path recording;
-            try (java.util.stream.Stream<Path> paths = Files.list(output)) { recording = paths.filter(Files::isDirectory).findFirst().orElseThrow(); }
+            try (java.util.stream.Stream<Path> paths = Files.list(output)) { recording = paths.filter(path -> Files.isRegularFile(path.resolve("recording.json"))).findFirst().orElseThrow(); }
+            String interactions = Files.readString(recording.resolve("interactions.jsonl"));
+            assertTrue(interactions, interactions.contains("JDBC_RESULT"));
+            assertTrue(interactions, interactions.contains("jdbc-fresh-value"));
+            assertFalse(interactions, interactions.contains("jdbc-stale-parameter"));
             CountDownLatch loaded = new CountDownLatch(1);
             AtomicInteger navigations = new AtomicInteger();
             SwingUtilities.invokeAndWait(() -> {

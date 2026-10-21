@@ -21,7 +21,11 @@ final class AgentControlClient {
         .build();
 
     AgentControlClient(RecorderSettings.Data settings) {
-        this.settings = settings;
+        this.settings = new RecorderSettings.Data();
+        this.settings.controlPort = settings.controlPort; this.settings.token = settings.token;
+        this.settings.selectedAgentInstance = settings.selectedAgentInstance;
+        this.settings.requestMethod = settings.requestMethod; this.settings.requestPath = settings.requestPath;
+        this.settings.requestHeader = settings.requestHeader; this.settings.requestHeaderValue = settings.requestHeaderValue;
     }
 
     String status() throws IOException, InterruptedException {
@@ -29,7 +33,18 @@ final class AgentControlClient {
     }
 
     String arm() throws IOException, InterruptedException {
-        return send("arm", "POST");
+        return arm(settings.requestMethod, settings.requestPath, settings.requestHeader, settings.requestHeaderValue);
+    }
+
+    String arm(String method, String path, String header, String value) throws IOException, InterruptedException {
+        com.google.gson.JsonObject status;
+        try { status = com.google.gson.JsonParser.parseString(status()).getAsJsonObject(); }
+        catch (RuntimeException invalid) { throw new IOException("Invalid Agent status response", invalid); }
+        if (!status.has("protocolVersion") || status.get("protocolVersion").getAsInt() != 1
+            || !status.has("capabilities") || !status.getAsJsonArray("capabilities")
+                .contains(new com.google.gson.JsonPrimitive("requestFilter")))
+            throw new IOException("Agent does not support precise recording. Restart the target application with the updated Agent.");
+        return send("arm", "POST", method, path, header, value);
     }
 
     String disarm() throws IOException, InterruptedException {
@@ -37,10 +52,20 @@ final class AgentControlClient {
     }
 
     private String send(String action, String method) throws IOException, InterruptedException {
+        return send(action, method, "", "", "", "");
+    }
+
+    private String send(String action, String method, String matchMethod, String path, String header, String value)
+            throws IOException, InterruptedException {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
             .uri(URI.create(endpoint() + "/" + action))
             .timeout(Duration.ofSeconds(3))
             .header("X-ReDebug-Token", settings.token);
+        if (!settings.selectedAgentInstance.isEmpty()) builder.header("X-ReDebug-Instance", settings.selectedAgentInstance);
+        if (!matchMethod.isEmpty()) builder.header("X-ReDebug-Method", matchMethod);
+        if (!path.isEmpty()) builder.header("X-ReDebug-Path", path);
+        if (!header.isEmpty()) builder.header("X-ReDebug-Match-Header", header);
+        if (!value.isEmpty()) builder.header("X-ReDebug-Match-Value", value);
         HttpRequest request = "POST".equals(method)
             ? builder.POST(HttpRequest.BodyPublishers.noBody()).build()
             : builder.GET().build();
@@ -51,14 +76,23 @@ final class AgentControlClient {
             throw new IOException(connectionHelp(), exception);
         }
         if (response.statusCode() >= 400) {
+            if (response.statusCode() == 403) throw new IOException("Agent token mismatch at " + endpoint()
+                + ". Select the correct process or restart the target with this project's settings.");
             throw new IOException("Agent returned HTTP " + response.statusCode() + ": " + response.body());
+        }
+        if (!settings.selectedAgentInstance.isEmpty()) {
+            try {
+                com.google.gson.JsonObject identity = com.google.gson.JsonParser.parseString(response.body()).getAsJsonObject();
+                if (!identity.has("instanceId") || !settings.selectedAgentInstance.equals(identity.get("instanceId").getAsString()))
+                    throw new IOException("Selected Agent instance changed. Discover processes again before recording.");
+            } catch (RuntimeException invalid) { throw new IOException("Invalid Agent identity response", invalid); }
         }
         return response.body();
     }
 
     String connectionHelp() {
         return "Cannot connect to ReDebug Agent at " + endpoint()
-            + ". Save settings, restart the Spring Boot process from an IDEA Java Run/Debug "
+            + ". Use Discover processes to select a running target. Save settings, restart the Spring Boot process from an IDEA Java Run/Debug "
             + "configuration, and confirm its console contains '[ReDebug] Agent ready'.";
     }
 

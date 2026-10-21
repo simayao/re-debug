@@ -13,7 +13,7 @@ import java.util.concurrent.Executors;
 final class ControlServer {
     private ControlServer() {}
 
-    static void start(AgentConfig config) {
+    static HttpServer start(AgentConfig config) {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", config.controlPort), 0);
             server.createContext("/status", new Handler(config, "status"));
@@ -25,9 +25,37 @@ final class ControlServer {
                 return thread;
             }));
             server.start();
+            publishEndpoint(config, server.getAddress().getPort());
+            return server;
         } catch (IOException exception) {
             System.err.println("[ReDebug] Control server did not start: " + exception);
+            return null;
         }
+    }
+
+    private static void publishEndpoint(AgentConfig config, int port) {
+        try {
+            java.nio.file.Path directory = config.outputDirectory.resolve(".agents");
+            java.nio.file.Files.createDirectories(directory);
+            final java.nio.file.Path target = directory.resolve(config.instanceId + ".properties");
+            java.util.Properties endpoint = new java.util.Properties();
+            endpoint.setProperty("port", Integer.toString(port));
+            endpoint.setProperty("pid", processId()); endpoint.setProperty("instance", config.instanceId);
+            endpoint.setProperty("name", config.runName);
+            java.nio.file.Path temporary = java.nio.file.Files.createTempFile(directory, ".endpoint-", ".tmp");
+            try (OutputStream output = java.nio.file.Files.newOutputStream(temporary)) { endpoint.store(output, "ReDebug local endpoint (no credentials)"); }
+            try { java.nio.file.Files.move(temporary, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE); }
+            catch (java.nio.file.AtomicMoveNotSupportedException ignored) { java.nio.file.Files.move(temporary, target); }
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                try { java.nio.file.Files.deleteIfExists(target); } catch (IOException ignored) { }
+            }, "redebug-endpoint-cleanup"));
+        } catch (IOException | RuntimeException unavailable) {
+            System.err.println("[ReDebug] Process discovery unavailable: " + unavailable.getClass().getSimpleName());
+        }
+    }
+
+    private static String processId() {
+        return java.lang.management.ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
     }
 
     private static final class Handler implements HttpHandler {
@@ -45,13 +73,28 @@ final class ControlServer {
                 respond(exchange, 403, "{\"error\":\"forbidden\"}");
                 return;
             }
+            String expectedInstance = exchange.getRequestHeaders().getFirst("X-ReDebug-Instance");
+            if (expectedInstance != null && !config.instanceId.equals(expectedInstance)) {
+                respond(exchange, 409, "{\"error\":\"agent_instance_changed\"}");
+                return;
+            }
             if (!"status".equals(action) && !"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 respond(exchange, 405, "{\"error\":\"method_not_allowed\"}");
                 return;
             }
 
             if ("arm".equals(action)) {
-                if (!Recorder.armNext()) {
+                RequestFilter filter;
+                try {
+                    filter = new RequestFilter(exchange.getRequestHeaders().getFirst("X-ReDebug-Method"),
+                        exchange.getRequestHeaders().getFirst("X-ReDebug-Path"),
+                        exchange.getRequestHeaders().getFirst("X-ReDebug-Match-Header"),
+                        exchange.getRequestHeaders().getFirst("X-ReDebug-Match-Value"));
+                } catch (IllegalArgumentException invalid) {
+                    respond(exchange, 400, "{\"error\":\"invalid_request_filter\"}");
+                    return;
+                }
+                if (!Recorder.armNext(filter)) {
                     respond(exchange, 409, statusJson());
                     return;
                 }
@@ -61,8 +104,11 @@ final class ControlServer {
             respond(exchange, 200, statusJson());
         }
 
-        private static String statusJson() {
-            return "{\"state\":\"" + Recorder.status() + "\",\"lastRecording\":\""
+        private String statusJson() {
+            return "{\"protocolVersion\":1,\"processId\":\""
+                + escape(processId()) + "\",\"instanceId\":\"" + config.instanceId
+                + "\",\"agentVersion\":\"" + escape(ReDebugAgent.version())
+                + "\",\"capabilities\":[\"requestFilter\",\"correlatedReplay\"],\"state\":\"" + Recorder.status() + "\",\"lastRecording\":\""
                 + escape(Recorder.lastRecording()) + "\",\"pendingAsync\":" + Recorder.pendingAsync()
                 + ",\"lastError\":\"" + escape(Recorder.lastError()) + "\"}";
         }

@@ -72,5 +72,29 @@ public class HistorySessionTest {
         HistorySession s = session(); HistorySession copy = s.copy(); copy.filter("missing", -1);
         assertTrue(copy.visible().isEmpty()); assertEquals(5, s.visible().size());
     }
+    @Test public void historicalStepsSkipChildrenAndNeverStepIntoAsyncOrigins() {
+        HistorySession s = session();
+        s.jump(2); assertTrue(s.stepOver()); assertEquals(15, s.cursor().snapshotId);
+        s.jump(4); assertTrue(s.stepOver()); assertEquals(6, s.cursor().snapshotId);
+        assertTrue(s.stepOut()); assertEquals(15, s.cursor().snapshotId);
+        s.jump(8); assertFalse(s.stepOut()); assertEquals(8, s.cursor().snapshotId);
+        s.index.trace.calls.get(3L).failed = true; s.index.trace.calls.get(3L).endSequence = 9;
+        s.first(); assertTrue(s.nextException()); assertEquals(6, s.cursor().snapshotId);
+        assertFalse(s.nextException()); assertEquals(6, s.cursor().snapshotId);
+    }
+    @Test public void changeNavigationAndDiffCompareOnlyCapturedValuesWithinOneInvocation() {
+        List<FrameSnapshot> frames = new ArrayList<>();
+        String[] values = {"{\"count\":1}", "{\"count\":1}", "{\"count\":2}"};
+        for (int i = 0; i < 3; i++) frames.add(new FrameSnapshot(i + 2, 1, 20, i, List.of(1L),
+            List.of(new CapturedValue("order", com.google.gson.JsonParser.parseString(values[i])))));
+        HistorySession s = new HistorySession(new HistoryIndex(new RequestTrace(null, 2,
+            Map.of(1L, call(1, 0, 1)), Map.of(1L, frames))));
+        assertTrue(s.differences().contains("No earlier"));
+        assertFalse(s.nextChange("unknown")); assertEquals(2, s.cursor().snapshotId);
+        assertTrue(s.nextChange("order")); assertEquals(4, s.cursor().snapshotId);
+        assertTrue(s.differences().contains("#3 → #4"));
+        assertTrue(s.differences().contains("order: {\"count\":1} → {\"count\":2}"));
+        assertFalse(s.nextChange("order")); s.back(); assertEquals(2, s.cursor().snapshotId);
+    }
     private static List<Long> ids(List<FrameSnapshot> frames) { return frames.stream().map(frame -> frame.snapshotId).toList(); }
 }

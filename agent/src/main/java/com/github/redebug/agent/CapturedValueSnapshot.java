@@ -176,9 +176,7 @@ final class CapturedValueSnapshot {
     }
 
     private static boolean sensitive(String name) {
-        String lower = name.toLowerCase(java.util.Locale.ROOT);
-        return lower.contains("password") || lower.contains("secret") || lower.contains("token")
-            || lower.contains("authorization") || lower.contains("cookie") || lower.contains("credential");
+        return Recorder.redaction().sensitive(name);
     }
 
     private static final class CaptureLimit extends RuntimeException {

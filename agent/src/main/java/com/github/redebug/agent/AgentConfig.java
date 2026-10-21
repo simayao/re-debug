@@ -21,6 +21,11 @@ final class AgentConfig {
     final long maxRecordingBytes;
     final long asyncWaitMillis;
     final int maxAsyncTasks;
+    byte[] sourceIndex = new byte[0];
+    String runName = "Java application";
+    final String instanceId = java.util.UUID.randomUUID().toString();
+    RedactionPolicy redaction = new RedactionPolicy("");
+    boolean redactJdbcParameters = true;
 
     private AgentConfig(Path outputDirectory, int controlPort, String token,
                         List<String> includePrefixes, StackMode stackMode,
@@ -40,8 +45,12 @@ final class AgentConfig {
     static AgentConfig parse(String arguments) {
         String defaultOutput = Paths.get(System.getProperty("user.home"), ".redebug", "recordings").toString();
         String output = defaultOutput;
-        String token = "local-development";
+        String token = java.util.UUID.randomUUID().toString();
         String includes = "";
+        String sourceIndex = "";
+        String runName = "Java application";
+        String redactedFields = "";
+        boolean redactJdbcParameters = true;
         int port = 63343;
         int maxBody = 1024 * 1024;
         int maxEvents = 200_000;
@@ -60,6 +69,10 @@ final class AgentConfig {
                     if ("output64".equals(key)) output = decode(value);
                     else if ("token".equals(key)) token = value;
                     else if ("include64".equals(key)) includes = decode(value);
+                    else if ("sourceIndex64".equals(key)) sourceIndex = decode(value);
+                    else if ("runName64".equals(key)) runName = decode(value);
+                    else if ("redactedFields64".equals(key)) redactedFields = decode(value);
+                    else if ("redactJdbcParameters".equals(key)) redactJdbcParameters = Boolean.parseBoolean(value);
                     else if ("port".equals(key)) port = Integer.parseInt(value);
                     else if ("maxBodyBytes".equals(key)) maxBody = Integer.parseInt(value);
                     else if ("maxEvents".equals(key)) maxEvents = Integer.parseInt(value);
@@ -68,7 +81,7 @@ final class AgentConfig {
                     else if ("maxAsyncTasks".equals(key)) maxAsyncTasks = Integer.parseInt(value);
                     else if ("stackMode".equals(key)) stackMode = "full".equalsIgnoreCase(value) ? StackMode.FULL : StackMode.TRACE;
                 } catch (RuntimeException ignored) {
-                    System.err.println("[ReDebug] Ignoring invalid agent option: " + entry);
+                    System.err.println("[ReDebug] Ignoring invalid agent option: " + key);
                 }
             }
         }
@@ -79,11 +92,20 @@ final class AgentConfig {
             while (normalized.endsWith(".")) normalized = normalized.substring(0, normalized.length() - 1);
             if (!normalized.isEmpty()) prefixes.add(normalized);
         }
-        return new AgentConfig(Paths.get(output), port, token,
+        AgentConfig config = new AgentConfig(Paths.get(output), port, token,
             Collections.unmodifiableList(prefixes), stackMode,
             Math.max(1024, maxBody), Math.max(1000, maxEvents),
             Math.max(1024L * 1024L, maxRecordingBytes), Math.max(100L, Math.min(3_600_000L, asyncWaitMillis)),
             Math.max(1, Math.min(100_000, maxAsyncTasks)));
+        if (!sourceIndex.isEmpty()) {
+            try {
+                Path path = Paths.get(sourceIndex);
+                if (java.nio.file.Files.size(path) <= 64 * 1024) config.sourceIndex = java.nio.file.Files.readAllBytes(path);
+            } catch (java.io.IOException unavailable) { System.err.println("[ReDebug] Launch source fingerprints unavailable"); }
+        }
+        config.runName = runName;
+        config.redaction = new RedactionPolicy(redactedFields); config.redactJdbcParameters = redactJdbcParameters;
+        return config;
     }
 
     private static String decode(String value) {

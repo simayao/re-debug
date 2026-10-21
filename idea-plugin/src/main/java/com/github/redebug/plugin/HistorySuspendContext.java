@@ -11,8 +11,10 @@ import java.util.List;
 final class HistorySuspendContext extends XSuspendContext {
     private final XExecutionStack[] stacks;
     final long snapshotId;
+    final long version;
     HistorySuspendContext(HistoryView view, HistorySessionController controller, SourceResolver source, Object recording) {
         snapshotId = view.cursor() == null ? -1 : view.cursor().snapshotId;
+        version = view.version();
         List<HistoryView.Layer> active = new ArrayList<>(), origins = new ArrayList<>(), uncertain = new ArrayList<>();
         for (HistoryView.Layer layer : view.layers()) {
             if (layer.identity().relation == HistoryIndex.StackLayer.Relation.ASYNC_ORIGIN) origins.add(layer);
@@ -91,15 +93,21 @@ final class HistorySuspendContext extends XSuspendContext {
                     metadata.add("Time cursor", text("#" + view.cursor().snapshotId));
                     metadata.add("Variable source", text(layer.provenance(view.cursor())));
                     metadata.add("Relationship", text(layer.identity().kind));
-                    metadata.add("Source", text("Current checkout · version unverified"));
+                    metadata.add("Source", text("Launch fingerprint checked when available; compiled version unverified"));
                     metadata.add("Source resolution", text(location.message()));
                     if (!view.diagnostics().isEmpty()) metadata.add("Recording diagnostics", text(String.join("; ", view.diagnostics())));
                     group.addChildren(metadata, true);
                 }
             });
-            if (layer.captured() != null) for (CapturedValue value : layer.captured().variables)
-                children.add(value.name, new HistoryXValue(value.value, 0, () -> controller.isCurrent(view.version())));
-            node.addChildren(children, true);
+            Runnable load = () -> {
+                if (node.isObsolete() || !controller.isCurrent(view.version())) return;
+                if (layer.captured() != null) for (CapturedValue value : layer.captured().variables)
+                    children.add(value.name, new HistoryXValue(value.value, 0, () -> controller.isCurrent(view.version())));
+                if (!node.isObsolete() && controller.isCurrent(view.version())) node.addChildren(children, true);
+            };
+            if (layer.captured() != null && layer.captured().variables instanceof SnapshotVariables)
+                com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(load);
+            else load.run();
         }
         private HistoryXValue text(String value) {
             return new HistoryXValue(new com.google.gson.JsonPrimitive(value), 0, () -> controller.isCurrent(view.version()));

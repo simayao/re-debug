@@ -36,6 +36,18 @@ public class SourceResolverTest extends BasePlatformTestCase {
             new CallNode(3, 0, "qa.Outer", "save", "(Lqa/Outer$Inner;)V", "main"), -1));
         resolver.clear();
     }
+    public void testLaunchFingerprintRejectsChangedSourceLines() {
+        String text = "package qa; public class Stamped {\n public int load() {\n  return 1;\n }\n}";
+        myFixture.addFileToProject("qa/Stamped.java", text);
+        SourceResolver resolver = new SourceResolver(getProject());
+        CallNode call = new CallNode(1, 0, "qa.Stamped", "load", "()I", "main");
+        call.sourceHash = LaunchSources.hash(text);
+        assertTrue(resolver.navigate(call, 3).contains("matches launch checkout"));
+        call.sourceHash = LaunchSources.hash(text.replace("return 1", "return 2"));
+        assertTrue(resolver.navigate(call, 3).contains("differs from launch checkout"));
+        assertFalse(resolver.resolveSafely(call, 3).exactLine());
+        resolver.clear();
+    }
 
     public void testRecordGeneratedAccessorResolvesToCurrentSource() {
         com.intellij.openapi.roots.LanguageLevelProjectExtension.getInstance(getProject())

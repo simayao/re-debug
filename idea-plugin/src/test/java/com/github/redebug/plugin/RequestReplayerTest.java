@@ -89,6 +89,12 @@ public final class RequestReplayerTest {
             catch (IllegalArgumentException expected) { }
         }
     }
+    @Test public void refusesRedactedQueryOrBodyBeforeSending() throws Exception {
+        RecordingSummary recording = recording(false); recording.metadata.setProperty("request.redacted", "true");
+        java.io.IOException error = assertThrows(java.io.IOException.class,
+            () -> RequestReplayer.replay(recording, "http://127.0.0.1:1"));
+        assertTrue(error.getMessage().contains("redacted"));
+    }
 
     private RecordingSummary recording(boolean truncated) throws Exception {
         Path path = temporary.newFolder().toPath();

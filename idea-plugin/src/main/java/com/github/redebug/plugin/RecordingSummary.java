@@ -23,16 +23,23 @@ final class RecordingSummary {
         Path legacy = directory.resolve("metadata.properties");
         if (Files.isRegularFile(legacy)) {
             try (InputStream input = Files.newInputStream(legacy)) { properties.load(input); }
-        } else {
+        }
+        if (Files.isRegularFile(directory.resolve("recording.json"))) {
             JsonObject manifest = JsonParser.parseString(new String(
                 Files.readAllBytes(directory.resolve("recording.json")), StandardCharsets.UTF_8)).getAsJsonObject();
             JsonObject request = manifest.getAsJsonObject("request");
             JsonObject response = manifest.getAsJsonObject("response");
             properties.setProperty("schema.version", "2");
-            properties.setProperty("started.at", manifest.get("startedAt").getAsString());
-            properties.setProperty("request.method", request.get("method").getAsString());
-            properties.setProperty("request.url", request.get("url").getAsString());
-            properties.setProperty("response.status", response.get("status").getAsString());
+            if (manifest.has("startedAt")) properties.setProperty("started.at", manifest.get("startedAt").getAsString());
+            if (request != null) {
+                if (request.has("method")) properties.setProperty("request.method", request.get("method").getAsString());
+                if (request.has("url")) properties.setProperty("request.url", request.get("url").getAsString());
+                if (request.has("redacted")) properties.setProperty("request.redacted", request.get("redacted").getAsString());
+                if (request.has("bodyTruncated")) properties.setProperty("request.body.truncated", request.get("bodyTruncated").getAsString());
+                if (request.has("metadataTruncated")) properties.setProperty("request.metadata.truncated", request.get("metadataTruncated").getAsString());
+            }
+            if (response != null && response.has("status")) properties.setProperty("response.status", response.get("status").getAsString());
+            if (manifest.has("durationNanos")) properties.setProperty("duration.nanos", manifest.get("durationNanos").getAsString());
         }
         return new RecordingSummary(directory, properties);
     }

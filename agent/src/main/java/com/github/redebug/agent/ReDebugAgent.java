@@ -15,6 +15,11 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
 public final class ReDebugAgent {
     private ReDebugAgent() {}
 
+    static String version() {
+        String version = ReDebugAgent.class.getPackage().getImplementationVersion();
+        return version == null ? "development" : version;
+    }
+
     public static void premain(String arguments, Instrumentation instrumentation) {
         install(arguments, instrumentation);
     }
@@ -30,7 +35,7 @@ public final class ReDebugAgent {
             + "; ASM=" + librarySource(org.objectweb.asm.ClassReader.class));
         AgentConfig config = AgentConfig.parse(arguments);
         Recorder.initialize(config);
-        ControlServer.start(config);
+        com.sun.net.httpserver.HttpServer controlServer = ControlServer.start(config);
         if (config.includePrefixes.isEmpty()) {
             System.err.println("[ReDebug] Application tracing is disabled: configure App packages and restart the application.");
         }
@@ -137,7 +142,23 @@ public final class ReDebugAgent {
                         named("execute").or(named("executeQuery")).or(named("executeUpdate"))
                             .and(isMethod()).and(not(isAbstract())).and(not(isNative()))))
                         .visit(Advice.to(JdbcParameterAdvice.class).on(
-                            nameStartsWith("set").and(isMethod()).and(takesArguments(2))));
+                            nameStartsWith("set").and(isMethod()).and(takesArgument(0, int.class))
+                                .and(not(isAbstract())).and(not(isNative())).and(takesArguments(2).or(takesArguments(3)).or(takesArguments(4)))))
+                        .visit(Advice.to(JdbcClearParametersAdvice.class).on(
+                            named("clearParameters").and(takesArguments(0)).and(not(isAbstract())).and(not(isNative()))));
+                }
+            })
+            .type(hasSuperType(named("java.sql.ResultSet")))
+            .transform(new AgentBuilder.Transformer() {
+                @Override public DynamicType.Builder<?> transform(DynamicType.Builder<?> target, TypeDescription type,
+                    ClassLoader classLoader, JavaModule module, ProtectionDomain domain) {
+                    return target.visit(Advice.to(JdbcResultAdvice.class).on(
+                        named("getString").or(named("getInt")).or(named("getLong")).or(named("getBoolean"))
+                            .or(named("getDouble")).or(named("getFloat")).or(named("getShort")).or(named("getByte"))
+                            .or(named("getBigDecimal")).or(named("getDate")).or(named("getTime")).or(named("getTimestamp"))
+                            .or(named("getObject")).and(takesArguments(1))
+                            .and(takesArgument(0, int.class).or(takesArgument(0, String.class)))
+                            .and(not(isAbstract())).and(not(isNative()))));
                 }
             })
             .type(hasSuperType(named("org.springframework.core.task.TaskExecutor")))
@@ -177,7 +198,9 @@ public final class ReDebugAgent {
             });
 
         builder.installOn(instrumentation);
-        System.err.println("[ReDebug] Agent ready on 127.0.0.1:" + config.controlPort);
+        if (controlServer != null) System.err.println("[ReDebug] Agent ready on 127.0.0.1:"
+            + controlServer.getAddress().getPort());
+        else System.err.println("[ReDebug] Agent instrumentation installed, but recording control is unavailable. Check the control port.");
     }
 
     private static String librarySource(Class<?> type) {

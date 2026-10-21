@@ -1,8 +1,0 @@
-<idea-plugin package="com.intellij.spring.boot.intelliLang">
-  <dependencies>
-    <plugin id="org.intellij.intelliLang"/>
-  </dependencies>
-  <extensions defaultExtensionNs="org.intellij.intelliLang">
-    <injectionConfig config="javaInjections.xml"/>
-  </extensions>
-</idea-plugin>

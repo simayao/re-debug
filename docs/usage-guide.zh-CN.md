@@ -1,5 +1,18 @@
 # ReDebug 中文使用指南
 
+## 0.3.0 更新说明
+
+默认启用自动控制端口。目标应用启动后，在 `Online operations` 点击 `Discover processes`，按运行配置名称和 PID 选择目标，再点击 `Check Agent`。关闭 `Automatic control port` 后可沿用本文后续固定端口示例。选择过的实例失效时需重新发现。
+
+录制筛选支持 `Record method`、`Record path` 和 `Match header`；均为空时仍录下一次 MVC 请求。`Record + resend HTTP request` 自动使用独立关联 ID，不受普通录制筛选影响。查询或正文被脱敏的记录不能直接重发。
+
+历史浏览新增 `Step over`、`Step out`、`Next exception`、变量 `Next change` 和 `Captured differences`。所有位置都指向已采集快照；变量变化比较限定同一次调用。
+
+`Historical source root` 可指定另一份源码检出目录。指纹以启动时源码为参照，源码不同会提示并停止将历史行标为精确位置；编译版本始终未验证。
+
+具体能力和边界见 [增强交付说明](enhancements-0.3.0.zh-CN.md)。
+
+
 本文说明如何安装、配置和使用 ReDebug，在 IntelliJ IDEA 中录制一次
 Spring Boot 请求，在请求完成后离线只读调试，或选择在线重新发送请求。
 
@@ -32,7 +45,7 @@ Spring Boot 请求，在请求完成后离线只读调试，或选择在线重�
 成功后生成：
 
 ```text
-idea-plugin/build/distributions/idea-plugin-0.2.0-SNAPSHOT.zip
+idea-plugin/build/distributions/idea-plugin-0.3.0-SNAPSHOT.zip
 ```
 
 插件 ZIP 内已经打包 Java Agent，不需要单独安装：
@@ -53,7 +66,7 @@ idea-plugin/lib/redebug-agent.jar
 6. 选择以下文件：
 
    ```text
-   idea-plugin/build/distributions/idea-plugin-0.2.0-SNAPSHOT.zip
+   idea-plugin/build/distributions/idea-plugin-0.3.0-SNAPSHOT.zip
    ```
 
 7. 根据 IDEA 提示重启。
@@ -66,7 +79,7 @@ View -> Tool Windows -> ReDebug
 
 ## 4. 配置工具窗口
 
-点击 `Recorder settings` 展开录制设置。默认折叠设置，为只读时间轴和变量树留出空间；窄窗口中的操作栏会自动换行。
+进入 `Settings` 页签配置录制。设置分为 `Capture`、`Connection & filters` 和 `Privacy`，与 `Recordings` 历史浏览分开；窄窗口中的操作栏自动换行，录制列表与历史区域上下排列。
 
 ### 4.1 Inject recorder into Java run/debug configurations
 
@@ -80,7 +93,7 @@ View -> Tool Windows -> ReDebug
 
 该设置不会动态修改已经运行的进程。修改后需要停止并重新启动 Spring Boot 应用。
 
-### 4.2 Recordings
+### 4.2 Recordings directory
 
 录制文件的保存目录。默认位于当前项目：
 
@@ -92,7 +105,7 @@ View -> Tool Windows -> ReDebug
 
 录制内容可能包含敏感业务数据，建议使用本地、不自动同步、不提交 Git 的目录。
 
-### 4.3 App packages
+### 4.3 Application packages
 
 填写需要记录方法轨迹的业务包名前缀。多个包使用英文逗号分隔：
 
@@ -312,7 +325,7 @@ PASS: Spring Boot request was recorded successfully.
 - Actuator 请求。
 - IDE HTTP Client 中其他并发请求。
 
-为避免录错，建议暂停轮询和健康检查后再点击 `Record next request`。
+有轮询或健康检查时，建议填写方法和精确路径筛选，再点击 `Record next request`。
 
 ## 7. 查看录制结果
 
@@ -323,7 +336,9 @@ PASS: Spring Boot request was recorded successfully.
 - HTTP 响应状态码。
 - 原始请求 URL。
 
-选择记录后默认使用 `Read-only debug`，无需启动目标应用或连接 Agent。本地刷新也不访问网络。
+选择记录后默认使用 `History`，无需启动目标应用或连接 Agent。本地刷新也不访问网络。
+
+`Recordings` 页顶部搜索框按方法、URL、日期或录制 ID 筛选。宽面板中列表与历史左右排列，窄面板中上下排列；`Call graph` 独立显示调用图。`Changes` 页签在后台加载当前调用的前后快照差异，避免弹窗遮挡变量。
 
 ### 7.1 时间轴与直接跳转
 
@@ -552,7 +567,7 @@ com.example.order
 
 ## 12. 副作用与数据安全
 
-`Read-only debug` 的浏览操作只读本地录制数据。`Online operations` 中重新发送请求会真实执行，属于有副作用的操作。以下请求尤其危险：
+`History` 的浏览操作只读本地录制数据。`Online operations` 中重新发送请求会真实执行，属于有副作用的操作。以下请求尤其危险：
 
 ```text
 POST

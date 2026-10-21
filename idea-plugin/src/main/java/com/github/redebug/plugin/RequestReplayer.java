@@ -29,17 +29,23 @@ final class RequestReplayer {
         SKIPPED_HEADERS.add("connection");
         SKIPPED_HEADERS.add("transfer-encoding");
         SKIPPED_HEADERS.add("expect");
+        SKIPPED_HEADERS.add("x-redebug-request-id");
     }
 
     private RequestReplayer() {}
 
     static String replay(RecordingSummary recording, String baseUrl) throws IOException, InterruptedException {
+        return replay(recording, baseUrl, "");
+    }
+
+    static String replay(RecordingSummary recording, String baseUrl, String requestId) throws IOException, InterruptedException {
         validateRecording(recording);
         byte[] body = Files.readAllBytes(recording.directory.resolve("request-body.bin"));
         URI target = targetUri(recording.url(), baseUrl);
         HttpRequest.Builder request = HttpRequest.newBuilder(target)
             .timeout(Duration.ofSeconds(60));
         addHeaders(request, recording);
+        if (!requestId.isEmpty()) request.header("X-ReDebug-Request-ID", requestId);
         request.method(recording.method(),
             body.length == 0 ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
 
@@ -62,6 +68,8 @@ final class RequestReplayer {
     }
 
     static void validateRecording(RecordingSummary recording) throws IOException {
+        if (Boolean.parseBoolean(recording.metadata.getProperty("request.redacted", "false")))
+            throw new IOException("The recorded query or body contains redacted values. Provide a fresh request instead of replaying placeholders.");
         if (Boolean.parseBoolean(recording.metadata.getProperty("request.metadata.truncated", "false"))) {
             throw new IOException("The recorded request URL or headers were truncated. An incomplete request cannot be replayed.");
         }

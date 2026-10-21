@@ -14,13 +14,14 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 
 - 插件兼容范围从 IntelliJ IDEA 2023.1 开始，`since-build=231`。
 - 以 IntelliJ IDEA 2023.1.5 作为最老编译基线。
+- 开发运行与真实窗口验收统一使用 IntelliJ IDEA 2026；当前验收版本为 2026.2.1。编译基线与安装兼容范围保持不变。
 - 自动向 IDEA 的 Java Run/Debug Configuration 注入 `-javaagent`。
 - 支持 Spring Boot 2 的 `javax.servlet`。
 - 支持 Spring Boot 3/4 的 `jakarta.servlet`。
 - 点击一次后仅录制下一次进入 Spring MVC 的请求。
 - 记录应用方法的 `CALL_START`、`CALL_END`、`CALL_THROW` 事件和稳定调用 ID。
 - 按源码行记录当时可见的参数、局部变量和受限对象快照；对象值在采集时冻结，后续修改不会改变历史帧。
-- 在 `Read-only debug` 中以调用图、历史调用栈、请求级帧时间轴和变量树浏览离线记录。
+- 在 `History` 中以调用图、历史调用栈、请求级帧时间轴和变量树浏览离线记录。
 - 通过 `Open in IDEA Debugger` 将当前快照打开到 IDEA 原生 Debug 工具窗口，使用原生 Frames、Variables 和源码定位。
 - 原生会话的 `History navigation` 页支持快照 ID 跳转、前后浏览、范围与筛选；父栈层显示其最近采集值的来源。
 - 按快照 ID 直接跳转，按整个请求、当前线程或当前调用前后浏览，并按类/方法、源码行筛选。
@@ -38,6 +39,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 | 项目 | 当前状态 |
 | --- | --- |
 | IntelliJ IDEA | 2023.1 及以上，发布前应逐版本运行 Plugin Verifier |
+| 开发运行与窗口验收 | IntelliJ IDEA 2026，当前使用 2026.2.1 |
 | 构建 JDK | JDK 17 |
 | Agent 字节码 | Java 8 |
 | Spring Boot 2 | 支持 Spring MVC |
@@ -71,7 +73,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 3. 选择：
 
    ```text
-   idea-plugin/build/distributions/idea-plugin-0.2.0-SNAPSHOT.zip
+   idea-plugin/build/distributions/idea-plugin-0.3.0-SNAPSHOT.zip
    ```
 
 4. 重启 IDEA。
@@ -82,7 +84,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
    View -> Tool Windows -> ReDebug
    ```
 
-6. 点击 `Recorder settings` 展开配置，在 `App packages` 中填写业务代码包名前缀，例如：
+6. 进入 `Settings → Capture`，在 `Application packages` 中填写业务代码包名前缀，例如：
 
    ```text
    com.acme.order,com.acme.shared
@@ -90,13 +92,15 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 
 7. 点击 `Save settings`，然后重新 Run 或 Debug Spring Boot 应用。
 
-8. 切换到 `Online operations`，点击 `Record next request`，再向应用发送需要录制的 HTTP 请求。
+8. 切换到 `Online operations`，点击 `Discover processes` 并选择目标进程，再点击 `Check Agent` 验证连接。默认自动分配控制端口。
 
-9. 请求完成后点击 `Refresh local recordings`，选择记录并进入 `Read-only debug`。刷新保留原选择，首次加载自动选择最新记录。
+9. 点击 `Record next request`，再向应用发送需要录制的 HTTP 请求。可在配置中按方法、精确路径及请求头匹配。
+
+10. 请求完成后点击 `Refresh local recordings`，选择记录并进入 `History`。刷新保留原选择，首次加载自动选择最新记录。
    在 `Snapshot ID` 输入 ID 后点击 `Jump`，或使用 `First / Previous / Next / Last` 浏览。
    展开变量树查看冻结值；选父栈层时保留时间游标，显示该层最近一次采集的状态。
 
-10. 需要真实重新执行请求时，进入 `Online operations`，点击 `Resend HTTP request`；
+11. 需要真实重新执行请求时，进入 `Online operations`，点击 `Resend HTTP request`；
     `Record + resend HTTP request` 会重新录制，IDEA Debug 启动的应用也会命中真实断点。
 
 也可以在选中快照后点击 `Open in IDEA Debugger`。原生 Debug 窗口中的 Frames 和 Variables
@@ -127,8 +131,8 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 ### 构建产物
 
 ```text
-agent/build/libs/redebug-agent-0.2.0-SNAPSHOT-all.jar
-idea-plugin/build/distributions/idea-plugin-0.2.0-SNAPSHOT.zip
+agent/build/libs/redebug-agent-0.3.0-SNAPSHOT-all.jar
+idea-plugin/build/distributions/idea-plugin-0.3.0-SNAPSHOT.zip
 ```
 
 通常只需要安装插件 ZIP。插件包中已经包含 `redebug-agent.jar`，不需要单独
@@ -181,15 +185,20 @@ GET http://localhost:18082/diagnostics
 | `Recordings` | 录制文件保存目录 |
 | `App packages` | 需要采集方法轨迹的业务包名前缀，多个值用英文逗号分隔 |
 | `Replay base URL` | 回放时替换原请求的协议、主机和端口 |
-| `Control port` | IDEA 插件与目标 JVM Agent 通信的本地端口，不是 Spring Boot 的 `server.port` |
+| `Control port` | 手动连接时使用的控制端口；自动模式下选择进程后显示实际端口 |
+| `Automatic control port` | 默认开启；每个目标 JVM 独立分配端口，通过 `Discover processes` 选择 |
+| `Record method / Record path / Match header` | 仅消费匹配请求的录制资格；路径精确匹配且不含查询串 |
+| `Historical source root` | 可选历史源码检出目录；与录制时启动源码指纹比较后定位 |
+| `Additional sensitive names` | 附加逗号分隔名称规则，覆盖请求头、查询、JSON/表单及命名变量和对象字段 |
+| `Redact JDBC parameter values` | 默认开启；SQL 文本和读取结果仍保留 |
 | `Async wait (ms)` | 请求结束后等待异步任务的上限，默认 30,000 ms；超时保存部分记录，不取消业务任务 |
 | `trace` | 记录方法进入/退出轨迹，开销较低 |
 | `full` | 在方法进入事件中额外记录完整 JVM 栈，开销和文件体积明显增加 |
 
 修改 Agent 相关配置后，必须重新启动目标 Spring Boot 进程。
 
-例如 Spring Boot 监听 `8082` 时，业务请求发送到 `8082`，而默认控制端口仍为
-`63343`。目标应用启动日志必须出现：
+例如 Spring Boot 监听 `8082` 时，业务请求发送到 `8082`，默认使用自动控制端口时应通过进程发现选择实际端口；关闭自动模式后，可手动设置
+`63343`。目标应用启动日志应显示实际控制地址，例如：
 
 ```text
 [ReDebug] Agent ready on 127.0.0.1:63343
@@ -258,7 +267,7 @@ redebug-recordings/<时间戳-id>/
 - JVM 历史堆对象和线程状态。
 
 因此，在线重新发送 POST、PUT、PATCH、DELETE 等请求可能重复产生业务副作用。插件在发送
-请求前会要求确认。`Read-only debug` 只展示本地已采集数据，不执行这些操作。
+请求前会要求确认。`History` 只展示本地已采集数据，不执行这些操作。
 
 ### 只读调试的边界
 
@@ -286,7 +295,7 @@ redebug-recordings/<时间戳-id>/
 - 不配置 `App packages` 时只录制 HTTP 信息，不进行业务方法和逐行插桩；填写业务包并重启目标应用后启用。包名按完整边界匹配，例如 `com.acme` 不会匹配 `com.acmeevil`。
 - 对象快照限制深度、节点数和编码大小；只有白名单中的 JDK 容器会展开元素，自定义集合通过字段采集，不调用业务 getter、迭代器或 `toString()`。
 - `full` 模式会显著增加 CPU、内存和磁盘开销，不建议长期开启。
-- 多个目标 JVM 使用同一个 `Control port` 时，后启动的 Agent 无法创建控制服务。
+- 关闭自动端口后，多个目标 JVM 使用同一个 `Control port` 时，后启动的控制服务无法创建；启动日志会明确报告不可用。
 
 ## 文档
 
@@ -297,5 +306,21 @@ redebug-recordings/<时间戳-id>/
 
 录制结果可能包含请求参数、业务数据和异常信息。不要把生产环境录制文件直接
 提交到 Git、发送到公开 Issue 或上传到不受信任的平台。建议只在本地开发和
-受控测试环境使用，并根据业务要求继续增加 JSON 字段、查询参数和自定义请求头
-脱敏能力。
+受控测试环境使用。默认规则匹配 password、secret、token、authorization、cookie、credential；
+可补充业务名称。脱敏覆盖查询参数、UTF-8 JSON/表单、请求头、命名变量及对象字段；
+没有字段名的字符串、方法入口 argN、返回值、异常文本、原始 SQL、结果集和其他类型请求体仍可能包含敏感内容。
+查询或正文被脱敏后会标记，在线重发会拒绝发送占位符。
+
+## 0.3.0 调试增强
+
+- `Step over / Step out` 跳过子调用或定位父调用下一份已采集状态，不恢复目标 JVM；跨线程因果来源不能当作物理父栈返回。
+- `Next exception` 定位下一次失败调用的最后一份已采集快照；异常事件本身没有行快照时保留这一边界。
+- 在原只读面板展开 `Filters and debug navigation` 后，可使用新增导航和筛选；该区域可滚动，避免窄工具窗口挤占历史数据。
+- 输入变量名后 `Next change` 在同一次调用内查找该变量的下一次已采集变化；`Captured differences` 对比前一份快照，缺失值显示未采集。
+- 变量按快照文件偏移后台读取，每份录制缓存最多 64 行、8 MiB 编码数据；旧视图结果不会覆盖新游标。打开后需保留本地录制文件。
+- 启动时保存最多 64 KiB 源码指纹；旧记录、缺失或部分指纹保持未经验证提示。源码匹配仅证明与启动时检出内容一致，不能证明编译输入一致。
+- JDBC 补齐 clearParameters 与常用单参数标量 getter 采集，不主动调用 getter，不读取额外行；批处理与完整结果集模拟尚未提供。
+
+实现与验收记录见 [0.3.0 增强交付](docs/enhancements-0.3.0.zh-CN.md)。
+
+界面布局与最新验收见 [UI 优化记录](docs/ui-refresh.zh-CN.md)。

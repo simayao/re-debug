@@ -1,5 +1,6 @@
 package com.github.redebug.plugin;
 
+import com.intellij.ui.JBColor;
 import javax.swing.JPanel;
 import java.awt.BasicStroke;
 import java.awt.Color;
@@ -36,7 +37,7 @@ final class CallGraphCanvas extends JPanel {
 
     CallGraphCanvas() {
         setOpaque(true);
-        setBackground(new Color(0xF7F8FA));
+        setBackground(new JBColor(0xF7F8FA, 0x25262A));
         MouseAdapter mouse = new MouseAdapter() {
             @Override public void mousePressed(MouseEvent event) { drag = event.getPoint(); }
             @Override public void mouseDragged(MouseEvent event) {
@@ -109,7 +110,7 @@ final class CallGraphCanvas extends JPanel {
             Rectangle2D child = bounds.get(call.callId);
             Rectangle2D parent = bounds.get(call.parentCallId);
             if (child != null && parent != null) {
-                g.setColor(new Color(0x8892A0));
+                g.setColor(new JBColor(0x8892A0, 0x6F737A));
                 CallNode parentCall = trace.calls.get(call.parentCallId);
                 if (parentCall != null && !parentCall.sameThread(call)) {
                     g.setStroke(new BasicStroke(1.4f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER,
@@ -124,18 +125,26 @@ final class CallGraphCanvas extends JPanel {
             CallNode call = trace.calls.get(id);
             Rectangle2D.Double box = bounds.get(call.callId);
             if (box == null) continue;
-            g.setColor(call.failed ? new Color(0xFFF0F0) : call.callId == selected ? new Color(0xDDEBFF) : Color.WHITE);
+            g.setColor(call.failed ? new JBColor(0xFFF0F0, 0x492B2E)
+                : call.callId == selected ? new JBColor(0xDDEBFF, 0x2D466B) : new JBColor(0xFFFFFF, 0x303238));
             g.fillRoundRect((int) box.x, (int) box.y, WIDTH, HEIGHT, 12, 12);
-            g.setColor(call.failed ? new Color(0xD04444) : call.callId == selected ? new Color(0x3478C9) : new Color(0x687386));
+            g.setColor(call.failed ? new JBColor(0xD04444, 0xE88080)
+                : call.callId == selected ? new JBColor(0x3478C9, 0x81AEF3) : new JBColor(0x687386, 0x747981));
             g.drawRoundRect((int) box.x, (int) box.y, WIDTH, HEIGHT, 12, 12);
-            g.setColor(new Color(0x20242B));
-            String label = call.label();
-            if (metrics.stringWidth(label) > WIDTH - 18) label = label.substring(0, Math.max(4, label.length() - 8)) + "…";
+            g.setColor(new JBColor(0x20242B, 0xDFE1E5));
+            String label = elide(call.label(), metrics, WIDTH - 18);
             g.drawString(label, (int) box.x + 9, (int) box.y + 21);
-            g.setColor(new Color(0x6C7480));
-            g.drawString(String.format("%.3f ms · %s", call.durationNanos / 1_000_000d, call.threadName),
+            g.setColor(new JBColor(0x6C7480, 0xA6ABB3));
+            g.drawString(elide(String.format("%.3f ms · %s", call.durationNanos / 1_000_000d, call.threadName), metrics, WIDTH - 18),
                 (int) box.x + 9, (int) box.y + 42);
         }
         g.dispose();
+    }
+
+    private static String elide(String text, FontMetrics metrics, int width) {
+        if (metrics.stringWidth(text) <= width) return text;
+        int end = text.length();
+        while (end > 0 && metrics.stringWidth(text.substring(0, end) + "…") > width) end--;
+        return text.substring(0, end) + "…";
     }
 }

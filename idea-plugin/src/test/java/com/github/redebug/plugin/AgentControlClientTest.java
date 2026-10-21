@@ -16,6 +16,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.*;
 
 public final class AgentControlClientTest {
     private ProxySelector originalProxySelector;
@@ -59,5 +60,35 @@ public final class AgentControlClientTest {
         settings.token = "test-token";
 
         assertEquals("{\"state\":\"idle\"}", new AgentControlClient(settings).status());
+    }
+    @Test public void preciseArmRequiresCapabilityAndSendsFilters() throws Exception {
+        RecorderSettings.Data settings = new RecorderSettings.Data();
+        settings.controlPort = server.getAddress().getPort();
+        AgentControlClient client = new AgentControlClient(settings);
+        try { client.arm("POST", "/orders", "X-ReDebug-Request-ID", "unique"); fail(); }
+        catch (IOException expected) { assertTrue(expected.getMessage().contains("updated Agent")); }
+        server.removeContext("/status");
+        server.createContext("/status", exchange -> {
+            byte[] data = "{\"protocolVersion\":1,\"capabilities\":[\"requestFilter\"]}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, data.length); exchange.getResponseBody().write(data); exchange.close();
+        });
+        java.util.concurrent.atomic.AtomicReference<String> filter = new java.util.concurrent.atomic.AtomicReference<>();
+        server.createContext("/arm", exchange -> {
+            filter.set(exchange.getRequestHeaders().getFirst("X-ReDebug-Method") + " "
+                + exchange.getRequestHeaders().getFirst("X-ReDebug-Path") + " "
+                + exchange.getRequestHeaders().getFirst("X-ReDebug-Match-Header") + " "
+                + exchange.getRequestHeaders().getFirst("X-ReDebug-Match-Value"));
+            exchange.sendResponseHeaders(200, 0); exchange.close();
+        });
+        client.arm("POST", "/orders", "X-ReDebug-Request-ID", "unique");
+        assertEquals("POST /orders X-ReDebug-Request-ID unique", filter.get());
+    }
+    @Test public void rejectsStaleSelectedInstanceAndSnapshotsSettingsForAnOperation() throws Exception {
+        RecorderSettings.Data settings = new RecorderSettings.Data(); settings.controlPort = server.getAddress().getPort();
+        settings.selectedAgentInstance = "expected-instance";
+        AgentControlClient client = new AgentControlClient(settings);
+        settings.selectedAgentInstance = ""; settings.controlPort = 1;
+        IOException error = assertThrows(IOException.class, client::status);
+        assertTrue(error.getMessage(), error.getMessage().contains("instance changed"));
     }
 }

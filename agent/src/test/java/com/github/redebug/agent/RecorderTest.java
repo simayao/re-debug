@@ -83,7 +83,7 @@ final class RecorderTest {
 
     @Test
     void recordsJdbcSqlParametersAndResultValues() throws Exception {
-        AgentConfig config = AgentConfig.parse("output64=" + encode(temporaryDirectory.toString()));
+        AgentConfig config = AgentConfig.parse("output64=" + encode(temporaryDirectory.toString()) + ";redactJdbcParameters=false");
         Recorder.initialize(config);
         assertTrue(Recorder.armNext());
         Recorder.RequestScope scope = Recorder.begin(RequestCapture.wrap(new FakeRequest(), 1024));

@@ -13,26 +13,55 @@ final class HistoryNavigationPanel extends JPanel {
     private final JList<FrameSnapshot> snapshots = new JList<>();
     private List<FrameSnapshot> displayed = List.of();
     private boolean updating;
+    private final JTextField variable = new JTextField(12);
+    private final JTextArea differences = new JTextArea(3, 60);
+    private SwingWorker<String, Void> differenceTask;
     HistoryNavigationPanel(HistoryDebugProcess process) {
         super(new BorderLayout(4, 4)); this.process = process;
-        JPanel header = new JPanel(); header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
-        header.add(new JLabel("ReDebug History · Read-only · recorded data · current source version unverified"));
-        JPanel actions = new JPanel(new WrappingFlowLayout());
+        setBorder(BorderFactory.createEmptyBorder(6, 6, 4, 6));
+        ReDebugUi.scope(scope);
+        JPanel header = ReDebugUi.stack();
+        JLabel mode = ReDebugUi.hint("Read-only history · Recorded data");
+        mode.setBorder(BorderFactory.createEmptyBorder(0, 6, 4, 6)); header.add(mode);
+        JPanel actions = ReDebugUi.row();
         button(actions, "First", () -> process.navigate(HistorySession::first));
         button(actions, "Previous", () -> process.navigate(history -> history.move(-1)));
         button(actions, "Next", () -> process.navigate(history -> history.move(1)));
         button(actions, "Last", () -> process.navigate(HistorySession::last));
         button(actions, "Back", () -> process.navigate(HistorySession::back));
-        actions.add(scope); actions.add(new JLabel("Snapshot ID")); actions.add(id);
-        button(actions, "Jump", this::jump);
+        actions.add(scope);
         header.add(actions);
-        JPanel search = new JPanel(new WrappingFlowLayout());
-        search.add(new JLabel("Class / method")); search.add(filter);
-        search.add(new JLabel("Line")); search.add(line);
+        JPanel jump = ReDebugUi.row();
+        jump.add(ReDebugUi.label("Snapshot ID", id)); jump.add(id);
+        button(jump, "Jump", this::jump);
+        header.add(jump);
+        JPanel search = ReDebugUi.row();
+        search.add(ReDebugUi.label("Class / method", filter)); search.add(filter);
+        search.add(ReDebugUi.label("Line", line)); search.add(line);
         button(search, "Filter", this::filter);
         button(search, "Cancel filtering", process::cancelFiltering);
-        header.add(search); header.add(position); add(header, BorderLayout.NORTH);
-        snapshots.setFixedCellHeight(24); snapshots.setFixedCellWidth(800);
+        JPanel debugging = ReDebugUi.row();
+        button(debugging, "Step over", () -> process.transform(HistorySession::stepOver));
+        button(debugging, "Step out", () -> process.transform(HistorySession::stepOut));
+        button(debugging, "Next exception", () -> process.transform(HistorySession::nextException));
+        debugging.add(ReDebugUi.label("Variable", variable)); debugging.add(variable);
+        button(debugging, "Next change", () -> { String name = variable.getText(); process.transform(history -> history.nextChange(name)); });
+        JPanel extra = ReDebugUi.stack();
+        extra.add(search); extra.add(debugging);
+        JScrollPane extraScroll = ReDebugUi.scroll(extra);
+        extraScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        extraScroll.setPreferredSize(new java.awt.Dimension(300, 112));
+        jump.add(ReDebugUi.disclosure("Filters and debug navigation", extraScroll, header));
+        header.add(extraScroll);
+        position.setBorder(BorderFactory.createEmptyBorder(3, 6, 5, 6));
+        position.addPropertyChangeListener("text", event -> position.setToolTipText(position.getText()));
+        header.add(position); add(header, BorderLayout.NORTH);
+        ReDebugUi.readOnly(differences); differences.setLineWrap(true); differences.setWrapStyleWord(true);
+        JTabbedPane content = new JTabbedPane();
+        content.addTab("Snapshots", ReDebugUi.scroll(snapshots));
+        content.addTab("Changes", ReDebugUi.scroll(differences));
+        add(content, BorderLayout.CENTER);
+        snapshots.setFixedCellHeight(26); snapshots.setFixedCellWidth(800);
         snapshots.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         snapshots.setCellRenderer(new DefaultListCellRenderer() {
             @Override public java.awt.Component getListCellRendererComponent(JList<?> list, Object value, int row, boolean selected, boolean focus) {
@@ -42,7 +71,6 @@ final class HistoryNavigationPanel extends JPanel {
                 return label;
             }
         });
-        add(new JScrollPane(snapshots), BorderLayout.CENTER);
         snapshots.addListSelectionListener(event -> {
             if (!updating && !event.getValueIsAdjusting() && snapshots.getSelectedValue() != null) process.jump(snapshots.getSelectedValue().snapshotId);
         });
@@ -54,11 +82,22 @@ final class HistoryNavigationPanel extends JPanel {
         refresh(process.controller().view());
     }
     void refresh(HistoryView view) {
-        if (view == null) { position.setText("History session stopped"); snapshots.setModel(new DefaultListModel<>()); displayed = List.of(); return; }
+        if (differenceTask != null) { differenceTask.cancel(true); differenceTask = null; }
+        if (view == null) { position.setText("History session stopped"); differences.setText(""); snapshots.setModel(new DefaultListModel<>()); displayed = List.of(); return; }
         HistorySession history = process.controller().copy();
         if (history == null) return;
         updating = true;
         try {
+            differences.setText("Loading captured differences…");
+            differenceTask = new SwingWorker<>() {
+                @Override protected String doInBackground() { return history.differences(); }
+                @Override protected void done() {
+                    if (isCancelled() || !process.controller().isCurrent(view.version())) return;
+                    try { differences.setText(get()); differences.setCaretPosition(0); }
+                    catch (Exception failure) { differences.setText("Captured differences unavailable"); }
+                }
+            };
+            differenceTask.execute();
             scope.setSelectedItem(history.scope());
             filter.setText(history.filterText()); line.setText(history.sourceLine() < 0 ? "" : Integer.toString(history.sourceLine()));
             if (displayed != history.visible()) {

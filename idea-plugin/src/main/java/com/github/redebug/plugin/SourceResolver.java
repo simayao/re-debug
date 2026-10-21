@@ -61,6 +61,8 @@ final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
 
     /** Pure position resolution: no editor opening or historical marker mutation. Call under a read action. */
     Location resolve(CallNode call, int line) {
+        String historicalRoot = RecorderSettings.getInstance(project).data().historicalSourceRoot;
+        if (!historicalRoot.isBlank() && !call.sourcePath.isEmpty()) return historicalSource(call, line, historicalRoot);
         if (com.intellij.openapi.project.DumbService.isDumb(project)) return new Location(null, "Source indexing in progress; recorded variables remain available", false);
         PsiClass type = JavaPsiFacade.getInstance(project).findClass(call.className,
             GlobalSearchScope.allScope(project));
@@ -94,10 +96,36 @@ final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
             : exactLine ? "Opened recorded line " + line
             : line > 0 ? "Recorded line no longer belongs to the method; opened declaration"
             : "Opened method declaration";
+        if (!call.sourceHash.isEmpty() && document != null) {
+            if (!call.sourceHash.equals(LaunchSources.hash(document.getText()))) {
+                exactLine = false; offset = declaration.getTextOffset();
+                message = "Source differs from launch checkout; opened declaration. Historical line is unverified.";
+            } else message += " · source matches launch checkout (compiled version unverified)";
+        }
         return new Location(new OpenFileDescriptor(project, file.getVirtualFile(), offset), message, exactLine);
     }
 
     record Location(OpenFileDescriptor descriptor, String message, boolean exactLine) {}
+
+    private Location historicalSource(CallNode call, int line, String rootValue) {
+        try {
+            java.nio.file.Path root = java.nio.file.Path.of(rootValue).toRealPath();
+            java.nio.file.Path path = root.resolve(call.sourcePath).normalize();
+            if (!path.startsWith(root) || !path.toRealPath().startsWith(root))
+                return new Location(null, "Recorded source path escapes the selected checkout", false);
+            com.intellij.openapi.vfs.VirtualFile file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(path.toString());
+            if (file == null) return new Location(null, "Historical source file unavailable in selected checkout", false);
+            Document document = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file);
+            if (document == null) return new Location(null, "Historical source document unavailable", false);
+            if (call.sourceHash.isEmpty() || !call.sourceHash.equals(LaunchSources.hash(document.getText())))
+                return new Location(new OpenFileDescriptor(project, file, 0), "Selected historical source differs from launch fingerprint; opened file", false);
+            boolean exact = line > 0 && line <= document.getLineCount();
+            return new Location(new OpenFileDescriptor(project, file, exact ? document.getLineStartOffset(line - 1) : 0),
+                "Selected historical source matches launch checkout (compiled version unverified)", exact);
+        } catch (java.io.IOException | java.nio.file.InvalidPathException unavailable) {
+            return new Location(null, "Historical source file unavailable in selected checkout", false);
+        }
+    }
 
     Location resolveSafely(CallNode call, int line) {
         try { return resolve(call, line); }

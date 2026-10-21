@@ -39,6 +39,7 @@ public final class Recorder {
     private static volatile AgentConfig config;
     private static volatile String lastRecording = "";
     private static volatile Path replaySource;
+    private static RequestFilter requestFilter = RequestFilter.ANY;
     private static volatile String lastError = "";
     private static final AtomicReference<Recording> CURRENT = new AtomicReference<Recording>();
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlineExecutor();
@@ -70,9 +71,16 @@ public final class Recorder {
         AgentConfig current = config;
         return current == null ? 1024 * 1024 : current.maxBodyBytes;
     }
+    static RedactionPolicy redaction() { return config == null ? new RedactionPolicy("") : config.redaction; }
+    static boolean redactJdbcParameters() { return config == null || config.redactJdbcParameters; }
 
     static synchronized boolean armNext() {
+        return armNext(RequestFilter.ANY);
+    }
+
+    static synchronized boolean armNext(RequestFilter filter) {
         if (!STATE.compareAndSet(State.IDLE, State.ARMED)) return false;
+        requestFilter = filter;
         replaySource = null;
         lastError = "";
         return true;
@@ -81,6 +89,7 @@ public final class Recorder {
     static synchronized boolean armReplay(Path source) {
         if (source == null || !Files.isRegularFile(source.resolve("interactions.jsonl"))) return false;
         if (!STATE.compareAndSet(State.IDLE, State.ARMED)) return false;
+        requestFilter = RequestFilter.ANY;
         replaySource = source;
         lastError = "";
         return true;
@@ -102,6 +111,7 @@ public final class Recorder {
 
     public static synchronized RequestScope beginRequest(Object request) {
         if (STATE.get() != State.ARMED) return RequestScope.ignored();
+        if (!requestFilter.matches(request)) return RequestScope.ignored();
         int bodyLimit = (int) Math.min(config.maxBodyBytes, config.maxRecordingBytes / 4);
         return begin(RequestCapture.wrap(request, bodyLimit));
     }
@@ -708,7 +718,7 @@ public final class Recorder {
             int remaining = 256 * 1024;
             for (int i = 0; i < count; i++) {
                 this.names[i] = names[i] == null ? "?" : names[i].substring(0, Math.min(256, names[i].length()));
-                this.values[i] = remaining < 64 ? "{\"truncated\":true}"
+                this.values[i] = redaction().sensitive(this.names[i]) ? "\"<redacted>\"" : remaining < 64 ? "{\"truncated\":true}"
                     : CapturedValueSnapshot.capture(values[i], remaining / 3);
                 remaining -= this.values[i].getBytes(StandardCharsets.UTF_8).length;
             }
@@ -734,6 +744,7 @@ public final class Recorder {
                 writeManifest(temporary.resolve("recording.json"), recording);
                 writeMetadata(temporary.resolve("metadata.properties"), recording);
                 writeHeaders(temporary.resolve("request-headers.properties"), recording.request.headers());
+                if (recording.config.sourceIndex.length > 0) Files.write(temporary.resolve("source-files.properties"), recording.config.sourceIndex);
                 byte[] body = recording.request.body();
                 int bodyLimit = (int) Math.min(recording.config.maxBodyBytes, recording.config.maxRecordingBytes / 4);
                 Files.write(temporary.resolve("request-body.bin"), java.util.Arrays.copyOf(body, Math.min(body.length, bodyLimit)));
@@ -766,12 +777,16 @@ public final class Recorder {
         private static void writeManifest(Path path, Recording recording) throws IOException {
             StringBuilder json = new StringBuilder(512).append('{');
             append(json, "schemaVersion", 2).append(',');
+            append(json, "agentVersion", ReDebugAgent.version()).append(',');
             append(json, "id", recording.id).append(',');
             append(json, "startedAt", Instant.ofEpochMilli(recording.startedEpochMillis).toString()).append(',');
             append(json, "durationNanos", recording.durationNanos).append(',');
             json.append("\"request\":{");
             append(json, "method", recording.request.method()).append(',');
-            append(json, "url", recording.request.url()).append("},");
+            append(json, "url", recording.request.url()).append(',');
+            json.append("\"redacted\":").append(recording.request.redacted()).append(',');
+            json.append("\"bodyTruncated\":").append(recording.request.bodyTruncated()).append(',');
+            json.append("\"metadataTruncated\":").append(recording.request.metadataTruncated()).append("},");
             json.append("\"response\":{");
             append(json, "status", recording.responseStatus).append("},");
             json.append("\"counts\":{");
@@ -801,11 +816,13 @@ public final class Recorder {
         private static void writeMetadata(Path path, Recording recording) throws IOException {
             Properties properties = new Properties();
             properties.setProperty("schema.version", "1");
+            properties.setProperty("agent.version", ReDebugAgent.version());
             properties.setProperty("id", recording.id);
             properties.setProperty("started.at", Instant.ofEpochMilli(recording.startedEpochMillis).toString());
             properties.setProperty("duration.nanos", Long.toString(recording.durationNanos));
             properties.setProperty("request.metadata.truncated", Boolean.toString(recording.request.metadataTruncated()));
             properties.setProperty("request.method", recording.request.method());
+            properties.setProperty("request.redacted", Boolean.toString(recording.request.redacted()));
             properties.setProperty("request.url", recording.request.url());
             properties.setProperty("request.body.truncated", Boolean.toString(recording.request.bodyTruncated() || recording.request.body().length > Math.min(recording.config.maxBodyBytes, recording.config.maxRecordingBytes / 4)));
             properties.setProperty("response.status", Integer.toString(recording.responseStatus));

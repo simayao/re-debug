@@ -55,21 +55,35 @@ final class RecordingRepository {
             } else throw new IllegalArgumentException("unknown call event " + kind);
         });
         link(calls, diagnostics);
+        Path sources = directory.resolve("source-files.properties");
+        try {
+            if (Files.isRegularFile(sources) && Files.size(sources) <= 64 * 1024) {
+                Properties index = new Properties();
+                try (InputStream input = Files.newInputStream(sources)) { index.load(input); }
+                for (CallNode call : calls.values()) {
+                    String topLevel = call.className.split("\\$")[0];
+                    call.sourceHash = index.getProperty("hash." + topLevel, "");
+                    call.sourcePath = index.getProperty("path." + topLevel, "");
+                }
+                if (Boolean.parseBoolean(index.getProperty("source.index.truncated"))) diagnostics.add("Launch source fingerprint index is partial");
+            }
+        } catch (IOException | RuntimeException invalid) { diagnostics.add("Launch source fingerprints unavailable or invalid"); }
         Map<Long, List<FrameSnapshot>> frames = new LinkedHashMap<>();
         Set<Long> ids = new HashSet<>();
-        readJsonLines(directory.resolve("snapshots.jsonl"), diagnostics, json -> {
+        SnapshotVariables.Cache cache = new SnapshotVariables.Cache(directory.resolve("snapshots.jsonl"));
+        readSnapshotLines(directory.resolve("snapshots.jsonl"), diagnostics, (json, offset, row) -> {
             long callId = number(json, "callId", 0);
             long snapshotId = number(json, "snapshotId", 0);
             if (snapshotId <= 0) throw new IllegalArgumentException("invalid snapshotId");
             List<Long> stack = new ArrayList<>();
             JsonArray stackJson = json.has("stack") ? json.getAsJsonArray("stack") : new JsonArray();
             for (JsonElement element : stackJson) stack.add(element.getAsLong());
-            List<CapturedValue> values = new ArrayList<>();
             JsonArray variables = json.has("variables") ? json.getAsJsonArray("variables") : new JsonArray();
             for (JsonElement element : variables) {
                 JsonObject variable = element.getAsJsonObject();
-                values.add(new CapturedValue(string(variable, "name", "?"), variable.get("value")));
+                string(variable, "name", "?"); // Validate metadata now; defer retaining value trees until inspection.
             }
+            List<CapturedValue> values = new SnapshotVariables(cache, offset, row, variables.size());
             FrameSnapshot frame = new FrameSnapshot(snapshotId, callId,
                 (int) number(json, "line", -1), number(json, "offsetNanos", 0), stack, values);
             if (!ids.add(snapshotId)) { diagnostics.add("Duplicate snapshot ID #" + snapshotId); return; }
@@ -167,4 +181,43 @@ final class RecordingRepository {
         }
     }
     private interface JsonConsumer { void accept(JsonObject value); }
+
+    private static void readSnapshotLines(Path path, List<String> diagnostics, SnapshotConsumer consumer) throws IOException {
+        if (!Files.isRegularFile(path)) { diagnostics.add("Missing file: " + path.getFileName()); return; }
+        int corrupt = 0, first = 0, line = 0;
+        long offset = 0;
+        try (InputStream input = new BufferedInputStream(Files.newInputStream(path))) {
+            ByteArrayOutputStream row = new ByteArrayOutputStream();
+            int next;
+            boolean oversized = false;
+            long start = 0;
+            while ((next = input.read()) != -1) {
+                offset++;
+                if ((offset & 8191) == 0) HistoryIndex.checkCancelled();
+                if (next != '\n') {
+                    if (row.size() < 2 * 1024 * 1024) row.write(next); else oversized = true;
+                    continue;
+                }
+                line++;
+                try {
+                    if (oversized) throw new IllegalArgumentException("Snapshot row exceeds 2 MiB");
+                    byte[] bytes = row.toByteArray();
+                    consumer.accept(JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject(), start, bytes);
+                } catch (RuntimeException invalid) {
+                    HistoryIndex.checkCancelled(); if (corrupt++ == 0) first = line;
+                }
+                row.reset(); oversized = false; start = offset;
+            }
+            if (row.size() > 0 || oversized) {
+                line++;
+                try {
+                    if (oversized) throw new IllegalArgumentException("Snapshot row exceeds 2 MiB");
+                    byte[] bytes = row.toByteArray();
+                    consumer.accept(JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject(), start, bytes);
+                } catch (RuntimeException invalid) { HistoryIndex.checkCancelled(); if (corrupt++ == 0) first = line; }
+            }
+        }
+        if (corrupt > 0) diagnostics.add(path.getFileName() + ": " + corrupt + " corrupt row(s), first at line " + first);
+    }
+    private interface SnapshotConsumer { void accept(JsonObject value, long offset, byte[] row); }
 }

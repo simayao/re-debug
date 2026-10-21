@@ -48,7 +48,7 @@ public class NativeHistoryOfflineTest extends BasePlatformTestCase {
             assertFalse(target.isAlive());
             assertEffects(database, requests, controls);
             Path recording;
-            try (var paths = Files.list(output)) { recording = paths.filter(Files::isDirectory).findFirst().orElseThrow(); }
+            try (var paths = Files.list(output)) { recording = paths.filter(path -> Files.isRegularFile(path.resolve("recording.json"))).findFirst().orElseThrow(); }
             HistorySession history = new HistorySession(new HistoryIndex(new RecordingRepository().open(recording)));
             assertTrue(history.index.all.size() > 20);
             session = XDebuggerManager.getInstance(getProject()).startSessionAndShowTab("Native offline integration", null,
@@ -72,7 +72,13 @@ public class NativeHistoryOfflineTest extends BasePlatformTestCase {
                         session.setCurrentStackFrame(stack, frame);
                         assertNull(frame.getEvaluator());
                         NativeNode node = new NativeNode(0);
-                        frame.computeChildren(node); read += node.values;
+                        frame.computeChildren(node);
+                        long deadline = System.nanoTime() + 5_000_000_000L;
+                        while (!node.complete && System.nanoTime() < deadline) {
+                            PlatformTestUtil.dispatchAllEventsInIdeEventQueue(); Thread.sleep(1);
+                        }
+                        assertTrue("Recorded variables did not finish loading", node.complete);
+                        read += node.values;
                     }
                 }
             }
@@ -97,7 +103,8 @@ public class NativeHistoryOfflineTest extends BasePlatformTestCase {
         long deadline = System.nanoTime() + 5_000_000_000L;
         while (System.nanoTime() < deadline) {
             PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
-            if (session.getSuspendContext() instanceof HistorySuspendContext context && context.snapshotId == id) return;
+            if (session.getSuspendContext() instanceof HistorySuspendContext context && context.snapshotId == id
+                && ((HistoryDebugProcess) session.getDebugProcess()).controller().isCurrent(context.version)) return;
             Thread.sleep(10);
         }
         fail("Native position was not published: " + id);
@@ -112,6 +119,7 @@ public class NativeHistoryOfflineTest extends BasePlatformTestCase {
     static final class NativeNode implements XCompositeNode {
         final int depth;
         int values;
+        volatile boolean complete;
         NativeNode(int depth) { this.depth = depth; }
         public boolean isObsolete() { return false; }
         public void addChildren(XValueChildrenList children, boolean last) {
@@ -128,6 +136,7 @@ public class NativeHistoryOfflineTest extends BasePlatformTestCase {
                     public void setFullValueEvaluator(XFullValueEvaluator evaluator) { fail("Unexpected live value evaluator"); }
                 }, XValuePlace.TREE);
             }
+            complete = last;
         }
         public void tooManyChildren(int remaining) {}
         public void setAlreadySorted(boolean sorted) {}

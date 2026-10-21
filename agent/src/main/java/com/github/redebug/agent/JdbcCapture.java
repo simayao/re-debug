@@ -20,7 +20,7 @@ public final class JdbcCapture {
     public static void parameter(Object statement, int index, Object value) {
         StatementState state = state(statement, null);
         synchronized (state) {
-            state.parameters.put(Integer.toString(index), Recorder.safeValue(value));
+            state.parameters.put(Integer.toString(index), Recorder.redactJdbcParameters() ? "<redacted>" : Recorder.safeValue(value));
         }
     }
 
