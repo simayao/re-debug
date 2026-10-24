@@ -42,20 +42,28 @@ final class LineTraceTransformer implements ClassFileTransformer {
         "methodExit", Type.VOID_TYPE, new Type[] { SCOPE, Type.getType(Object.class), Type.getType(Throwable.class) });
 
     private final AgentConfig config;
+    private volatile boolean enabled;
 
-    LineTraceTransformer(AgentConfig config) { this.config = config; }
+    LineTraceTransformer(AgentConfig config) { this.config = config; this.enabled = !config.lazyInstrumentation; }
+    void enable() { enabled = true; }
 
     @Override
     public byte[] transform(ClassLoader loader, String className, Class<?> redefining,
                             ProtectionDomain domain, byte[] bytes) {
+        PerformanceDiagnostics.visited.increment();
         String dotted = className == null ? null : className.replace('/', '.');
-        if (!config.includes(dotted)) return null;
+        if (!enabled || !config.includes(dotted)) return null;
+        long started = System.nanoTime();
         try {
             Map<String, TraceLevel> reducedMethods = new HashMap<>();
             while (true) {
                 try {
-                    return instrument(loader, dotted, bytes, reducedMethods);
+                    byte[] result = instrument(loader, dotted, bytes, reducedMethods);
+                    if (result != null) PerformanceDiagnostics.transformed(dotted, bytes.length, result.length, System.nanoTime() - started);
+                    return result;
                 } catch (MethodTooLargeException oversized) {
+                    PerformanceDiagnostics.retries.increment();
+                    PerformanceDiagnostics.reducedMethods.increment();
                     String method = oversized.getMethodName() + oversized.getDescriptor();
                     TraceLevel previous = reducedMethods.get(method);
                     if (previous == TraceLevel.NONE) throw oversized;
@@ -68,8 +76,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
                 }
             }
         } catch (Throwable failure) {
-            System.err.println("[ReDebug] Line instrumentation degraded for " + dotted + ": " + failure);
-            failure.printStackTrace(System.err);
+            PerformanceDiagnostics.failure(dotted, failure);
             return null;
         }
     }
@@ -82,20 +89,44 @@ final class LineTraceTransformer implements ClassFileTransformer {
         ClassNode source = new ClassNode(Opcodes.ASM9);
         new ClassReader(bytes).accept(source, ClassReader.EXPAND_FRAMES);
         if ((source.access & (Opcodes.ACC_INTERFACE | Opcodes.ACC_ANNOTATION)) != 0) return null;
-        ClassWriter writer = new SafeClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS, loader);
+        ClassHierarchy hierarchy = new ClassHierarchy(loader);
+        hierarchy.seed(bytes);
+        ClassWriter writer = new SafeClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS, hierarchy);
+        Map<String, MethodNode> methods = new HashMap<>();
+        Map<String, Map<Label, List<LocalVariableNode>>> localScopes = new HashMap<>();
+        for (MethodNode method : source.methods) {
+            String key = method.name + method.desc;
+            methods.put(key, method);
+            if (reducedMethods.containsKey(key) || (method.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
+            org.objectweb.asm.commons.CodeSizeEvaluator size = new org.objectweb.asm.commons.CodeSizeEvaluator(null);
+            for (AbstractInsnNode insn : method.instructions) insn.accept(size);
+            Map<Label, List<LocalVariableNode>> scopes = lineVariables(method); localScopes.put(key, scopes);
+            long estimate = size.getMaxSize() + 256L;
+            for (AbstractInsnNode insn : method.instructions) if (insn instanceof org.objectweb.asm.tree.LineNumberNode) {
+                List<LocalVariableNode> active = scopes.get(((org.objectweb.asm.tree.LineNumberNode) insn).start.getLabel());
+                estimate += 96L + 24L * (active == null ? 0 : active.size());
+            }
+            TraceLevel reduction = size.getMaxSize() > 64000 ? TraceLevel.NONE : estimate > 60000 ? TraceLevel.CALLS : null;
+            if (reduction != null) {
+                reducedMethods.put(key, reduction); PerformanceDiagnostics.reducedMethods.increment();
+                System.err.println("[ReDebug] Method instrumentation reduced for " + dotted + "." + key
+                    + ": preflight budget; " + (reduction == TraceLevel.CALLS ? "call events only" : "preserving original method"));
+            }
+        }
         source.accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9, writer) {
             @Override
             public org.objectweb.asm.MethodVisitor visitMethod(int access, String name, String descriptor,
                                                                 String signature, String[] exceptions) {
                 org.objectweb.asm.MethodVisitor output = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if (!name.startsWith("<")) output = new CallSiteRewriter(output, hierarchy);
                 if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_SYNTHETIC)) != 0
                     || "<clinit>".equals(name)) return output;
                 TraceLevel level = reducedMethods.get(name + descriptor);
                 if (level == TraceLevel.NONE) return output;
-                MethodNode buffer = find(source, name, descriptor);
+                MethodNode buffer = methods.get(name + descriptor);
                 if (buffer == null) return output;
                 TraceAdvice advice = new TraceAdvice(output, access, name, descriptor, dotted, buffer,
-                    level != TraceLevel.CALLS);
+                    level != TraceLevel.CALLS, localScopes.get(name + descriptor));
                 advice.analyzer = new AnalyzerAdapter(source.name, access, name, descriptor, advice);
                 return advice.analyzer;
             }
@@ -104,33 +135,39 @@ final class LineTraceTransformer implements ClassFileTransformer {
     }
 
     private static final class SafeClassWriter extends ClassWriter {
-        private final ClassLoader loader;
-        SafeClassWriter(int flags, ClassLoader loader) { super(flags); this.loader = loader; }
-        @Override protected String getCommonSuperClass(String left, String right) {
-            try {
-                Class<?> leftType = Class.forName(left.replace('/', '.'), false, loader);
-                Class<?> rightType = Class.forName(right.replace('/', '.'), false, loader);
-                if (leftType.isAssignableFrom(rightType)) return left;
-                if (rightType.isAssignableFrom(leftType)) return right;
-                if (leftType.isInterface() || rightType.isInterface()) return "java/lang/Object";
-                do { leftType = leftType.getSuperclass(); } while (!leftType.isAssignableFrom(rightType));
-                return leftType.getName().replace('.', '/');
-            } catch (Throwable ignored) { return "java/lang/Object"; }
-        }
+        private final ClassHierarchy hierarchy;
+        SafeClassWriter(int flags, ClassHierarchy hierarchy) { super(flags); this.hierarchy = hierarchy; }
+        @Override protected String getCommonSuperClass(String left, String right) { return hierarchy.common(left, right); }
     }
 
-    private static MethodNode find(ClassNode node, String name, String descriptor) {
-        for (MethodNode method : node.methods) if (name.equals(method.name) && descriptor.equals(method.desc)) return method;
-        return null;
+    private static Map<Label, List<LocalVariableNode>> lineVariables(MethodNode method) {
+        Map<LabelNode, List<LocalVariableNode>> starts = new HashMap<>(), ends = new HashMap<>();
+        java.util.Set<LabelNode> lines = new java.util.HashSet<>();
+        if (method.localVariables != null) for (LocalVariableNode variable : method.localVariables) {
+            if (variable.start == variable.end) continue;
+            starts.computeIfAbsent(variable.start, key -> new ArrayList<>()).add(variable);
+            ends.computeIfAbsent(variable.end, key -> new ArrayList<>()).add(variable);
+        }
+        for (AbstractInsnNode node : method.instructions) if (node instanceof org.objectweb.asm.tree.LineNumberNode)
+            lines.add(((org.objectweb.asm.tree.LineNumberNode) node).start);
+        java.util.Set<LocalVariableNode> active = new java.util.LinkedHashSet<>();
+        Map<Label, List<LocalVariableNode>> result = new HashMap<>();
+        for (AbstractInsnNode node : method.instructions) if (node instanceof LabelNode) {
+            LabelNode label = (LabelNode) node;
+            List<LocalVariableNode> ending = ends.get(label), starting = starts.get(label);
+            if (ending != null) active.removeAll(ending);
+            if (starting != null) active.addAll(starting);
+            if (lines.contains(label)) result.put(label.getLabel(), new ArrayList<>(active));
+        }
+        return result;
     }
 
     private static final class TraceAdvice extends AdviceAdapter {
         private final String owner;
         private final String methodName;
         private final String descriptor;
-        private final List<LocalVariableNode> variables;
+        private final Map<Label, List<LocalVariableNode>> localScopes;
         private final boolean captureLines;
-        private final Map<Label, Integer> positions = new HashMap<Label, Integer>();
         private int scopeLocal;
         private boolean entered;
         private AnalyzerAdapter analyzer;
@@ -141,19 +178,13 @@ final class LineTraceTransformer implements ClassFileTransformer {
         private int injectedHandlers;
 
         TraceAdvice(org.objectweb.asm.MethodVisitor target, int access, String name, String descriptor,
-                    String owner, MethodNode source, boolean captureLines) {
+                    String owner, MethodNode source, boolean captureLines, Map<Label, List<LocalVariableNode>> localScopes) {
             super(Opcodes.ASM9, target, access, name, descriptor);
             this.owner = owner;
             this.methodName = name;
             this.descriptor = descriptor;
             this.captureLines = captureLines;
-            this.variables = source.localVariables == null
-                ? new ArrayList<LocalVariableNode>() : source.localVariables;
-            int index = 0;
-            for (AbstractInsnNode node : source.instructions) {
-                if (node instanceof LabelNode) positions.put(((LabelNode) node).getLabel(), Integer.valueOf(index));
-                index++;
-            }
+            this.localScopes = localScopes == null ? java.util.Collections.emptyMap() : localScopes;
         }
 
         @Override protected void onMethodEnter() {
@@ -195,8 +226,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
                 savedStack[i] = newLocal(stackTypes.get(i));
                 storeLocal(savedStack[i]);
             }
-            Integer position = positions.get(start);
-            List<LocalVariableNode> active = activeVariables(position == null ? -1 : position.intValue());
+            List<LocalVariableNode> active = localScopes.getOrDefault(start, java.util.Collections.emptyList());
             Label inactive = new Label();
             guarded(() -> {
                 loadLocal(scopeLocal);
@@ -218,27 +248,24 @@ final class LineTraceTransformer implements ClassFileTransformer {
             for (int local : savedStack) loadLocal(local);
         }
 
-        private List<LocalVariableNode> activeVariables(int at) {
-            List<LocalVariableNode> result = new ArrayList<LocalVariableNode>();
-            for (LocalVariableNode variable : variables) {
-                Integer start = positions.get(variable.start.getLabel()); Integer end = positions.get(variable.end.getLabel());
-                if (start != null && end != null && start.intValue() <= at && at < end.intValue()) result.add(variable);
-            }
-            return result;
-        }
-
         @Override protected void onMethodExit(int opcode) {
             // ATHROW may be caught inside this method. Only the outer handler records an escaping failure.
             if (!entered || opcode == ATHROW) return;
             if (opcode == RETURN) {
                 guarded(() -> {
+                    Label inactive = new Label();
+                    loadLocal(scopeLocal); ifNull(inactive);
                     loadLocal(scopeLocal); visitInsn(ACONST_NULL); visitInsn(ACONST_NULL); invokeStatic(RECORDER, EXIT);
+                    mark(inactive);
                 });
             } else {
                 Type type = Type.getReturnType(methodDesc);
                 int returned = newLocal(type); storeLocal(returned);
                 guarded(() -> {
+                    Label inactive = new Label();
+                    loadLocal(scopeLocal); ifNull(inactive);
                     loadLocal(scopeLocal); loadLocal(returned); box(type); visitInsn(ACONST_NULL); invokeStatic(RECORDER, EXIT);
+                    mark(inactive);
                 });
                 loadLocal(returned);
             }

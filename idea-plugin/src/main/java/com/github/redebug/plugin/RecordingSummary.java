@@ -27,6 +27,13 @@ final class RecordingSummary {
         if (Files.isRegularFile(directory.resolve("recording.json"))) {
             JsonObject manifest = JsonParser.parseString(new String(
                 Files.readAllBytes(directory.resolve("recording.json")), StandardCharsets.UTF_8)).getAsJsonObject();
+            JsonObject service = manifest.getAsJsonObject("service");
+            if (service != null) {
+                for (String[] field : new String[][] {{"name", "service.name"}, {"module", "service.module"},
+                    {"mainClass", "service.main.class"}, {"processId", "service.process.id"}, {"instanceId", "service.instance.id"}}) {
+                    if (service.has(field[0]) && !service.get(field[0]).isJsonNull()) properties.setProperty(field[1], service.get(field[0]).getAsString());
+                }
+            }
             JsonObject request = manifest.getAsJsonObject("request");
             JsonObject response = manifest.getAsJsonObject("response");
             properties.setProperty("schema.version", "2");
@@ -52,10 +59,13 @@ final class RecordingSummary {
         return metadata.getProperty("request.url", "");
     }
 
+    String serviceName() { return metadata.getProperty("service.name", "Unknown service"); }
+
     @Override
     public String toString() {
         String started = metadata.getProperty("started.at", directory.getFileName().toString());
         String status = metadata.getProperty("response.status", "?");
-        return started + "  " + method() + "  " + status + "  " + url();
+        return serviceName() + "  " + metadata.getProperty("service.module", "") + "  "
+            + metadata.getProperty("service.main.class", "") + "  " + metadata.getProperty("service.process.id", "") + "  " + started + "  " + method() + "  " + status + "  " + url();
     }
 }

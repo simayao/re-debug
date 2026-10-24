@@ -8,6 +8,7 @@ public final class JdbcResultAdvice {
     @Advice.OnMethodExit(suppress = Throwable.class)
     public static void exit(@Advice.This Object resultSet, @Advice.Argument(0) Object column,
                             @Advice.Return(typing = Assigner.Typing.DYNAMIC) Object value) {
+        if (!Recorder.isTracing()) return;
         JdbcCapture.resultValue(resultSet, column, value);
     }
 }

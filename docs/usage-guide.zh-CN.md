@@ -1,3 +1,5 @@
+当前多服务版本为 `0.4.0-SNAPSHOT`，新增服务状态表、多选与批量控制。详见 [多服务监听说明](multi-service-monitoring.zh-CN.md)。
+
 # ReDebug 中文使用指南
 
 ## 0.3.0 更新说明
@@ -45,7 +47,7 @@ Spring Boot 请求，在请求完成后离线只读调试，或选择在线重�
 成功后生成：
 
 ```text
-idea-plugin/build/distributions/idea-plugin-0.3.0-SNAPSHOT.zip
+idea-plugin/build/distributions/idea-plugin-0.5.1-SNAPSHOT.zip
 ```
 
 插件 ZIP 内已经打包 Java Agent，不需要单独安装：
@@ -66,7 +68,7 @@ idea-plugin/lib/redebug-agent.jar
 6. 选择以下文件：
 
    ```text
-   idea-plugin/build/distributions/idea-plugin-0.3.0-SNAPSHOT.zip
+   idea-plugin/build/distributions/idea-plugin-0.5.1-SNAPSHOT.zip
    ```
 
 7. 根据 IDEA 提示重启。

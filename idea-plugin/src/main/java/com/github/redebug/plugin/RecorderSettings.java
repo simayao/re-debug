@@ -52,12 +52,33 @@ public final class RecorderSettings implements PersistentStateComponent<Recorder
         return Paths.get(resolved);
     }
 
+    public record LaunchOptions(boolean enabled, String includes, String excludes) {}
+    static LaunchOptions launchOptions(Data data, String runName, String moduleName) {
+        LaunchScope selected = null; int score = -1;
+        if (data.launchScopes != null) for (LaunchScope scope : data.launchScopes) {
+            boolean run = scope.runName != null && !scope.runName.isBlank();
+            boolean module = scope.moduleName != null && !scope.moduleName.isBlank();
+            if ((!run && !module) || (run && !scope.runName.equals(runName)) || (module && !scope.moduleName.equals(moduleName))) continue;
+            int candidate = (run ? 2 : 0) + (module ? 1 : 0);
+            if (candidate > score) { selected = scope; score = candidate; }
+        }
+        return new LaunchOptions(data.enabled && (selected == null || selected.enabled),
+            selected == null || selected.includePackages.isBlank() ? data.includePackages : selected.includePackages,
+            selected == null || selected.excludePackages.isBlank() ? data.excludePackages : selected.excludePackages);
+    }
+    public static final class LaunchScope {
+        public String runName = "", moduleName = "", includePackages = "", excludePackages = "";
+        public boolean enabled = true;
+    }
     public static final class Data {
         public boolean enabled = true;
         public String outputDirectory = "";
         public String includePackages = "";
+        public String excludePackages = "";
+        public java.util.List<LaunchScope> launchScopes = new java.util.ArrayList<>();
         public String replayBaseUrl = "";
         public String stackMode = "trace";
+        public String startupMode = "eager";
         public String requestMethod = "";
         public String requestPath = "";
         public String requestHeader = "";

@@ -12,6 +12,7 @@ import org.jetbrains.annotations.NotNull;
 
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListModel;
+import javax.swing.DefaultListCellRenderer;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -29,6 +30,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.CardLayout;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
@@ -60,9 +62,12 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         private final Project project;
         private final RecorderSettings settings;
         private final JPanel root = new JPanel(new BorderLayout());
-        private final JCheckBox enabled = new JCheckBox("Inject recorder into Java run/debug configurations");
+        private final JComboBox<ReDebugBundle.Language> language = new JComboBox<>(ReDebugBundle.Language.values());
+        private final JCheckBox enabled = ReDebugBundle.checkBox("Inject recorder into Java run/debug configurations");
         private final JTextField output = new JTextField();
         private final JTextField packages = new JTextField();
+        private final JTextField excludedPackages = new JTextField();
+        private final LaunchScopePanel launchScopes = new LaunchScopePanel();
         private final JTextField baseUrl = new JTextField();
         private final JTextField port = new JTextField();
         private final JTextField asyncWait = new JTextField();
@@ -71,12 +76,13 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         private final JTextField requestHeader = new JTextField();
         private final JTextField requestHeaderValue = new JTextField();
         private final JTextField historicalSourceRoot = new JTextField();
-        private final JCheckBox automaticPort = new JCheckBox("Automatic control port");
-        private final JComboBox<AgentEndpoint> processes = new JComboBox<>();
+        private final JCheckBox automaticPort = ReDebugBundle.checkBox("Automatic control port");
+        private ServiceMonitorPanel services;
         private final JTextField redactedFields = new JTextField();
-        private final JCheckBox redactJdbc = new JCheckBox("Redact JDBC parameter values");
+        private final JCheckBox redactJdbc = ReDebugBundle.checkBox("Redact JDBC parameter values");
+        private final JComboBox<String> startupMode = new JComboBox<>(new String[]{"eager", "lazy"});
         private final JComboBox<String> stackMode = new JComboBox<String>(new String[]{"trace", "full"});
-        private final JLabel status = new JLabel("Offline history browser");
+        private final JLabel status = ReDebugBundle.label("Offline history browser");
         private final DefaultListModel<RecordingSummary> recordings = new DefaultListModel<RecordingSummary>();
         private final JList<RecordingSummary> recordingList = new JList<RecordingSummary>(recordings);
         private final JTextArea details = new JTextArea();
@@ -91,11 +97,11 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         private final JTabbedPane workspace = new JTabbedPane();
         private final com.intellij.ui.components.JBTextField search = new com.intellij.ui.components.JBTextField();
         private final JLabel recordingCount = ReDebugUi.hint("Local recordings");
-        private final JLabel emptyTitle = new JLabel("No recordings yet");
+        private final JLabel emptyTitle = ReDebugBundle.label("No recordings yet");
         private final JLabel emptyHelp = ReDebugUi.hint("Enable the recorder in Settings, then start your application.");
         private final CardLayout listCards = new CardLayout();
         private final JPanel listBody = new JPanel(listCards);
-        private final JButton nativeDebug = new JButton("Open in IDEA Debugger");
+        private final JButton nativeDebug = ReDebugBundle.button("Open in IDEA Debugger");
         private List<RecordingSummary> allRecordings = List.of();
 
         ReDebugPanel(Project project) {
@@ -105,20 +111,45 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             this.history = new HistoryDebugPanel(sourceResolver, graph::select);
             root.putClientProperty(OpenNativeHistoryAction.CALLBACK, (Runnable) this::openNativeHistory);
             root.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
-            workspace.addTab("Recordings", createRecordings());
-            workspace.addTab("Settings", createSettings());
+            ReDebugBundle.tab(workspace, "Recordings", createRecordings());
+            ReDebugBundle.tab(workspace, "Settings", createSettings());
+            JPanel languageBar = new JPanel(new FlowLayout(FlowLayout.TRAILING, 6, 2));
+            languageBar.add(ReDebugUi.label("Interface language", language));
+            language.putClientProperty("redebug.i18n.language", true);
+            language.setSelectedItem(ReDebugBundle.language());
+            language.getAccessibleContext().setAccessibleName("中文 / English");
+            languageBar.add(language); root.add(languageBar, BorderLayout.NORTH);
+            language.addActionListener(event -> { if (language.getSelectedItem() != ReDebugBundle.language()) ReDebugBundle.language((ReDebugBundle.Language) language.getSelectedItem()); });
+            startupMode.setRenderer(new DefaultListCellRenderer() {
+                @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focus) {
+                    super.getListCellRendererComponent(list, value, index, selected, focus);
+                    setText(ReDebugBundle.message("lazy".equals(value) ? "Lazy (prepare before recording)" : "Eager (enhance at startup)")); return this;
+                }
+            });
+            stackMode.setRenderer(new DefaultListCellRenderer() {
+                @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focus) {
+                    super.getListCellRendererComponent(list, value, index, selected, focus);
+                    setText(ReDebugBundle.message("full".equals(value) ? "Full JVM stacks" : "Instrumented calls")); return this;
+                }
+            });
             root.add(workspace, BorderLayout.CENTER);
             root.add(createStatusBar(), BorderLayout.SOUTH);
             nativeDebug.setEnabled(false);
             nativeDebug.addActionListener(event -> openNativeHistory());
             status.addPropertyChangeListener("text", event -> status.setToolTipText(status.getText()));
             loadSettings();
+            ReDebugBundle.register(root);
             graph.setSelectionListener(history::selectCall);
+            workspace.addChangeListener(event -> updateMonitorActivity());
+            inspector.addChangeListener(event -> updateMonitorActivity());
+            root.addHierarchyListener(event -> {
+                if ((event.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) != 0) updateMonitorActivity();
+            });
         }
 
         JPanel component() { return root; }
         HistoryDebugPanel history() { return history; }
-        @Override public void close() { closed = true; refreshVersion++; history.close(); }
+        @Override public void close() { ReDebugBundle.unregister(root); closed = true; refreshVersion++; history.close(); if (services != null) services.close(); }
 
         private JPanel createSettings() {
             JTabbedPane groups = new JTabbedPane();
@@ -127,12 +158,14 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             JPanel directory = new JPanel(new BorderLayout(6, 0));
             directory.add(output, BorderLayout.CENTER); directory.add(browseButton(), BorderLayout.EAST);
             addSetting(capture, "Recordings directory", directory, "Local recordings and process discovery files.");
-            output.getAccessibleContext().setAccessibleName("Recordings directory");
+            ReDebugBundle.accessible(output, "Recordings directory");
             addSetting(capture, "Application packages", packages, "Comma-separated package prefixes to capture.");
+            addSetting(capture, "Excluded packages", excludedPackages, "Comma-separated package prefixes to leave uninstrumented.");
+            addSetting(capture, "Startup instrumentation", startupMode, "Lazy defers enhancement until Prepare or Record; eager enhances classes as they load.");
             addSetting(capture, "Stack capture", stackMode, "Trace records instrumented calls; full also captures JVM stacks.");
             addSetting(capture, "Async wait (ms)", asyncWait, "Wait for asynchronous work after the request completes.");
             addSetting(capture, "Historical source root", historicalSourceRoot, "Optional checkout matching the recorded source fingerprints.");
-            groups.addTab("Capture", ReDebugUi.scroll(capture));
+            ReDebugBundle.tab(groups, "Capture", ReDebugUi.scroll(capture));
 
             JPanel connection = form();
             addSetting(connection, "Process connection", automaticPort, "Automatically allocate a control port for each application process.");
@@ -142,15 +175,16 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             addSetting(connection, "Record path", requestPath, "Exact URI path without a query, for example /orders.");
             addSetting(connection, "Match header", requestHeader, "Optional header name; provide its matching value below.");
             addSetting(connection, "Header value", requestHeaderValue, "Header name and value must be supplied together.");
-            groups.addTab("Connection & filters", ReDebugUi.scroll(connection));
+            ReDebugBundle.tab(groups, "Connection & filters", ReDebugUi.scroll(connection));
 
             JPanel privacy = form();
             addSetting(privacy, "Additional sensitive names", redactedFields, "Comma-separated names for headers, query, JSON and object fields.");
             addSetting(privacy, "SQL parameters", redactJdbc, "SQL text and result values are retained.");
-            groups.addTab("Privacy", ReDebugUi.scroll(privacy));
+            ReDebugBundle.tab(groups, "Privacy", ReDebugUi.scroll(privacy));
+            ReDebugBundle.tab(groups, "Launch overrides", launchScopes);
             JPanel footer = new JPanel(new BorderLayout(8, 4));
             footer.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
-            JButton save = new JButton("Save settings");
+            JButton save = ReDebugBundle.button("Save settings");
             save.addActionListener(event -> saveSettings());
             footer.add(ReDebugUi.hint("Restart the application to apply recorder changes."), BorderLayout.CENTER);
             footer.add(save, BorderLayout.EAST);
@@ -173,7 +207,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             c.anchor = GridBagConstraints.NORTHWEST; c.insets = new Insets(8, 0, 4, 0);
             panel.add(ReDebugUi.label(label, field), c);
             c.gridy++; c.insets = new Insets(0, 0, 3, 0);
-            field.setToolTipText(help);
+            ReDebugBundle.tooltip(field, help);
             if (field instanceof JTextField text) text.setColumns(18);
             panel.add(field, c);
             c.gridy++; c.insets = new Insets(0, 0, 8, 0);
@@ -189,12 +223,12 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         }
 
         private JButton browseButton() {
-            JButton button = new JButton("Browse");
+            JButton button = ReDebugBundle.button("Browse");
             button.addActionListener(event -> {
                 JFileChooser chooser = new JFileChooser(output.getText());
                 chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
                 if (chooser.showOpenDialog(root) == JFileChooser.APPROVE_OPTION) {
-                    output.setText(chooser.getSelectedFile().getAbsolutePath());
+                    ReDebugBundle.raw(output, chooser.getSelectedFile().getAbsolutePath());
                 }
             });
             return button;
@@ -205,11 +239,11 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             recordingList.setCellRenderer(new RecordingListCellRenderer());
             recordingList.setFixedCellHeight(64);
             recordingList.setFixedCellWidth(230);
-            recordingList.getAccessibleContext().setAccessibleName("Local recordings");
+            ReDebugBundle.accessible(recordingList, "Local recordings");
             recordingList.addListSelectionListener(event -> { if (!event.getValueIsAdjusting()) showSelected(); });
-            search.getEmptyText().setText("Search recordings…");
-            search.setToolTipText("Filter local recordings by method, URL, date or recording ID");
-            search.getAccessibleContext().setAccessibleName("Search recordings");
+            ReDebugBundle.placeholder(search, "Search recordings…");
+            ReDebugBundle.tooltip(search, "Filter local recordings by method, URL, date or recording ID");
+            ReDebugBundle.accessible(search, "Search recordings");
             search.getDocument().addDocumentListener(new DocumentListener() {
                 public void insertUpdate(DocumentEvent event) { filterRecordings(); }
                 public void removeUpdate(DocumentEvent event) { filterRecordings(); }
@@ -231,15 +265,15 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
 
             ReDebugUi.readOnly(details); ReDebugUi.readOnly(replayResult);
             details.setLineWrap(true); details.setWrapStyleWord(true);
-            inspector.addTab("History", history);
+            ReDebugBundle.tab(inspector, "History", history);
             JPanel graphPage = new JPanel(new BorderLayout());
             JPanel graphActions = ReDebugUi.row();
-            JButton fitGraph = new JButton("Fit graph"); fitGraph.addActionListener(event -> graph.fit());
+            JButton fitGraph = ReDebugBundle.button("Fit graph"); fitGraph.addActionListener(event -> graph.fit());
             graphActions.add(fitGraph); graphActions.add(ReDebugUi.hint("Drag to pan · Scroll to zoom · Double-click to collapse"));
             graphPage.add(graphActions, BorderLayout.NORTH); graphPage.add(ReDebugUi.scroll(graph), BorderLayout.CENTER);
-            inspector.addTab("Call graph", graphPage);
-            inspector.addTab("Request details", ReDebugUi.scroll(details));
-            createOnline(); inspector.addTab("Online operations", online);
+            ReDebugBundle.tab(inspector, "Call graph", graphPage);
+            ReDebugBundle.tab(inspector, "Request details", ReDebugUi.scroll(details));
+            createOnline(); ReDebugBundle.tab(inspector, "Online operations", online);
             inspector.setMinimumSize(new Dimension(230, 160));
             JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, library, inspector);
             split.setBorder(BorderFactory.createEmptyBorder()); split.setResizeWeight(0.27);
@@ -255,7 +289,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
                 }
             });
             JPanel header = ReDebugUi.row();
-            JButton refresh = new JButton("Refresh local recordings"); refresh.addActionListener(event -> refresh());
+            JButton refresh = ReDebugBundle.button("Refresh local recordings"); refresh.addActionListener(event -> refresh());
             header.add(refresh); header.add(nativeDebug);
             JPanel panel = new JPanel(new BorderLayout(0, 4));
             panel.add(header, BorderLayout.NORTH); panel.add(split, BorderLayout.CENTER);
@@ -263,36 +297,22 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         }
 
         private void createOnline() {
-            JPanel header = ReDebugUi.stack();
-            header.setBorder(BorderFactory.createEmptyBorder(8, 6, 6, 6));
-            JPanel processSelection = new JPanel(new BorderLayout(6, 4));
-            processes.setMinimumSize(new Dimension(100, processes.getPreferredSize().height));
-            processes.getAccessibleContext().setAccessibleName("Target process");
-            processSelection.add(ReDebugUi.label("Target process", processes), BorderLayout.NORTH);
-            processSelection.add(processes, BorderLayout.CENTER);
-            JButton discover = new JButton("Discover processes");
-            discover.addActionListener(event -> discoverProcesses()); processSelection.add(discover, BorderLayout.SOUTH);
-            header.add(processSelection);
-            processes.addActionListener(event -> {
-                AgentEndpoint endpoint = (AgentEndpoint) processes.getSelectedItem();
-                if (endpoint == null) return;
-                settings.data().controlPort = endpoint.port(); settings.data().selectedAgentInstance = endpoint.instance();
-                port.setText(Integer.toString(endpoint.port()));
-                status.setText("Selected " + endpoint + "; Check Agent to verify connection");
-            });
-            JPanel recordingActions = ReDebugUi.row();
-            JButton arm = new JButton("Record next request"), stop = new JButton("Stop recording"), check = new JButton("Check Agent");
-            arm.addActionListener(event -> control("arm")); stop.addActionListener(event -> control("disarm"));
-            check.addActionListener(event -> { if (onlineActive() && saveSettings()) updateAgentStatus(); });
-            recordingActions.add(check); recordingActions.add(arm); recordingActions.add(stop);
-            header.add(recordingActions);
+            services = new ServiceMonitorPanel(settings::outputDirectoryPath, settings::data, this::saveSettings, value -> ReDebugBundle.content(status, value));
+            online.add(services, BorderLayout.CENTER);
+            JPanel footer = new JPanel(new BorderLayout());
             JPanel replayActions = ReDebugUi.row();
-            JButton resend = new JButton("Resend HTTP request"), recordResend = new JButton("Record + resend HTTP request");
+            JButton resend = ReDebugBundle.button("Resend HTTP request"), recordResend = ReDebugBundle.button("Record + resend HTTP request");
             resend.addActionListener(event -> replay(false)); recordResend.addActionListener(event -> replay(true));
-            replayActions.add(resend); replayActions.add(recordResend); header.add(replayActions);
-            header.add(ReDebugUi.hint("Replay sends a real request and may change application data."));
-            replayResult.setText("Select a target process to check the Agent.\nSelect a recording to resend its HTTP request.");
-            online.add(header, BorderLayout.NORTH); online.add(ReDebugUi.scroll(replayResult), BorderLayout.CENTER);
+            replayActions.add(resend); replayActions.add(recordResend);
+            replayActions.add(ReDebugUi.hint("Replay sends a real request. Record + resend requires one selected service."));
+            footer.add(replayActions, BorderLayout.NORTH);
+            ReDebugBundle.text(replayResult, "Select a recording to resend its HTTP request.");
+            JScrollPane result = ReDebugUi.scroll(replayResult); result.setPreferredSize(new Dimension(400, 75));
+            footer.add(result, BorderLayout.CENTER); online.add(footer, BorderLayout.SOUTH);
+        }
+
+        private void updateMonitorActivity() {
+            if (services != null) services.setActive(!closed && root.isShowing() && onlineActive());
         }
 
         private JPanel createStatusBar() {
@@ -313,10 +333,11 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
                 if (selected != null && selected.directory.equals(summary.directory)) selectedIndex = recordings.size();
                 recordings.addElement(summary);
             }
-            recordingCount.setText(query.isEmpty() ? allRecordings.size() + " local recordings" : recordings.size() + " of " + allRecordings.size() + " recordings");
+            if (query.isEmpty()) ReDebugBundle.text(recordingCount, "%s local recordings", allRecordings.size());
+            else ReDebugBundle.text(recordingCount, "%s of %s recordings", recordings.size(), allRecordings.size());
             listCards.show(listBody, recordings.isEmpty() ? "empty" : "list");
-            emptyTitle.setText(query.isEmpty() ? "No recordings yet" : "No matching recordings");
-            emptyHelp.setText(query.isEmpty() ? "Enable the recorder in Settings, then start your application." : "Try a different method, URL, date or recording ID.");
+            ReDebugBundle.text(emptyTitle, query.isEmpty() ? "No recordings yet" : "No matching recordings");
+            ReDebugBundle.text(emptyHelp, query.isEmpty() ? "Enable the recorder in Settings, then start your application." : "Try a different method, URL, date or recording ID.");
             if (!recordings.isEmpty()) recordingList.setSelectedIndex(selectedIndex < 0 ? 0 : selectedIndex);
         }
 
@@ -330,17 +351,19 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         private void loadSettings() {
             RecorderSettings.Data data = settings.data();
             enabled.setSelected(data.enabled);
-            output.setText(data.outputDirectory);
-            packages.setText(data.includePackages);
-            baseUrl.setText(data.replayBaseUrl);
-            port.setText(Integer.toString(data.controlPort));
-            asyncWait.setText(Long.toString(data.asyncWaitMillis));
+            ReDebugBundle.raw(output, data.outputDirectory);
+            ReDebugBundle.raw(packages, data.includePackages);
+            ReDebugBundle.raw(excludedPackages, data.excludePackages); launchScopes.load(data.launchScopes);
+            ReDebugBundle.raw(baseUrl, data.replayBaseUrl);
+            ReDebugBundle.raw(port, Integer.toString(data.controlPort));
+            ReDebugBundle.raw(asyncWait, Long.toString(data.asyncWaitMillis));
             stackMode.setSelectedItem(data.stackMode);
-            requestMethod.setText(data.requestMethod); requestPath.setText(data.requestPath);
-            requestHeader.setText(data.requestHeader); requestHeaderValue.setText(data.requestHeaderValue);
-            historicalSourceRoot.setText(data.historicalSourceRoot);
+            startupMode.setSelectedItem(data.startupMode);
+            ReDebugBundle.raw(requestMethod, data.requestMethod); ReDebugBundle.raw(requestPath, data.requestPath);
+            ReDebugBundle.raw(requestHeader, data.requestHeader); ReDebugBundle.raw(requestHeaderValue, data.requestHeaderValue);
+            ReDebugBundle.raw(historicalSourceRoot, data.historicalSourceRoot);
             automaticPort.setSelected(data.automaticControlPort);
-            redactedFields.setText(data.redactedFields); redactJdbc.setSelected(data.redactJdbcParameters);
+            ReDebugBundle.raw(redactedFields, data.redactedFields); redactJdbc.setSelected(data.redactJdbcParameters);
         }
 
         private boolean saveSettings() {
@@ -352,7 +375,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
                     throw new NumberFormatException("port out of range");
                 }
             } catch (NumberFormatException exception) {
-                showError("Control port must be between 1 and 65535.");
+                showError(ReDebugBundle.message("Control port must be between 1 and 65535."));
                 return false;
             }
             long asyncWaitMillis;
@@ -360,25 +383,25 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
                 asyncWaitMillis = Long.parseLong(asyncWait.getText().trim());
                 if (asyncWaitMillis < 100 || asyncWaitMillis > 3_600_000) throw new NumberFormatException("wait out of range");
             } catch (NumberFormatException exception) {
-                showError("Async wait must be between 100 and 3600000 milliseconds.");
+                showError(ReDebugBundle.message("Async wait must be between 100 and 3600000 milliseconds."));
                 return false;
             }
             try {
-                if (output.getText().trim().isEmpty()) throw new IllegalArgumentException("Recordings directory is required.");
+                if (output.getText().trim().isEmpty()) throw new IllegalArgumentException(ReDebugBundle.message("Recordings directory is required."));
                 Paths.get(output.getText().trim());
                 if (!historicalSourceRoot.getText().trim().isEmpty()
                     && !Files.isDirectory(Paths.get(historicalSourceRoot.getText().trim())))
-                    throw new IllegalArgumentException("Historical source root must be an existing checkout directory.");
+                    throw new IllegalArgumentException(ReDebugBundle.message("Historical source root must be an existing checkout directory."));
                 if (!baseUrl.getText().trim().isEmpty()) RequestReplayer.validateBaseUrl(baseUrl.getText().trim());
                 String method = requestMethod.getText().trim(), path = requestPath.getText().trim();
                 String header = requestHeader.getText().trim(), value = requestHeaderValue.getText().trim();
-                if (!method.isEmpty() && !method.matches("[A-Za-z]+")) throw new IllegalArgumentException("Invalid record method.");
+                if (!method.isEmpty() && !method.matches("[A-Za-z]+")) throw new IllegalArgumentException(ReDebugBundle.message("Invalid record method."));
                 if (!path.isEmpty() && (!path.startsWith("/") || path.contains("?") || path.contains("#")))
-                    throw new IllegalArgumentException("Record path must start with / and exclude query and fragment.");
-                if (header.isEmpty() != value.isEmpty()) throw new IllegalArgumentException("Match header name and value are both required.");
-                if (!header.isEmpty() && !header.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")) throw new IllegalArgumentException("Invalid match header name.");
+                    throw new IllegalArgumentException(ReDebugBundle.message("Record path must start with / and exclude query and fragment."));
+                if (header.isEmpty() != value.isEmpty()) throw new IllegalArgumentException(ReDebugBundle.message("Match header name and value are both required."));
+                if (!header.isEmpty() && !header.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")) throw new IllegalArgumentException(ReDebugBundle.message("Invalid match header name."));
                 for (String item : new String[]{method, path, header, value})
-                    if (item.length() > 4096 || item.contains("\r") || item.contains("\n")) throw new IllegalArgumentException("Invalid request filter.");
+                    if (item.length() > 4096 || item.contains("\r") || item.contains("\n")) throw new IllegalArgumentException(ReDebugBundle.message("Invalid request filter."));
             } catch (IllegalArgumentException exception) {
                 showError(exception.getMessage());
                 return false;
@@ -388,55 +411,31 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             data.automaticControlPort = automaticPort.isSelected();
             data.redactedFields = redactedFields.getText().trim(); data.redactJdbcParameters = redactJdbc.isSelected();
             data.asyncWaitMillis = asyncWaitMillis;
+            try { data.launchScopes = launchScopes.save(); } catch (IllegalArgumentException error) { showError(error.getMessage()); return false; }
+            data.excludePackages = excludedPackages.getText().trim();
             data.enabled = enabled.isSelected();
             data.outputDirectory = output.getText().trim();
             data.includePackages = packages.getText().trim();
             data.replayBaseUrl = baseUrl.getText().trim();
             data.stackMode = String.valueOf(stackMode.getSelectedItem());
+            data.startupMode = String.valueOf(startupMode.getSelectedItem());
             data.requestMethod = requestMethod.getText().trim(); data.requestPath = requestPath.getText().trim();
             data.requestHeader = requestHeader.getText().trim(); data.requestHeaderValue = requestHeaderValue.getText().trim();
             data.historicalSourceRoot = historicalSourceRoot.getText().trim();
-            status.setText("Settings saved. Restart the target application to apply Agent changes.");
+            ReDebugBundle.text(status, "Settings saved. Restart the target application to apply Agent changes.");
             return true;
-        }
-
-        private void control(String action) {
-            if (!onlineActive() || !saveSettings()) return;
-            status.setText("Agent: connecting...");
-            runAsync(() -> {
-                AgentControlClient client = new AgentControlClient(settings.data());
-                return "arm".equals(action) ? client.arm() : client.disarm();
-            }, result -> {
-                status.setText("Agent: " + result);
-                if ("disarm".equals(action)) refresh();
-            });
-        }
-
-        private void discoverProcesses() {
-            if (!onlineActive() || !saveSettings()) return;
-            final Path directory = settings.outputDirectoryPath();
-            runAsync(() -> AgentEndpoint.discover(directory), endpoints -> {
-                String selected = settings.data().selectedAgentInstance;
-                processes.removeAllItems();
-                for (AgentEndpoint endpoint : endpoints) processes.addItem(endpoint);
-                for (AgentEndpoint endpoint : endpoints) if (endpoint.instance().equals(selected)) processes.setSelectedItem(endpoint);
-                if (endpoints.isEmpty()) {
-                    settings.data().selectedAgentInstance = "";
-                    status.setText("No active processes found. Start the application with the updated Agent.");
-                }
-            });
         }
 
         void refresh() {
             final Path directory;
             try {
-                if (output.getText().trim().isEmpty()) throw new IllegalArgumentException("Recordings directory is required.");
+                if (output.getText().trim().isEmpty()) throw new IllegalArgumentException(ReDebugBundle.message("Recordings directory is required."));
                 directory = Paths.get(com.intellij.openapi.components.PathMacroManager.getInstance(project)
                     .expandPath(output.getText().trim())).toAbsolutePath();
             } catch (IllegalArgumentException exception) { showError(exception.getMessage()); return; }
             long version = ++refreshVersion;
             RecordingSummary selected = recordingList.getSelectedValue();
-            status.setText("Loading recordings...");
+            ReDebugBundle.text(status, "Loading recordings...");
             runAsync(() -> loadRecordings(directory), summaries -> {
                 if (version != refreshVersion) return;
                 allRecordings = summaries;
@@ -446,7 +445,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
                         if (recordings.get(i).directory.equals(selected.directory)) { recordingList.setSelectedIndex(i); break; }
                     }
                 }
-                status.setText(recordings.size() + " recording(s)");
+                ReDebugBundle.text(status, "%s recording(s)", recordings.size());
             });
         }
 
@@ -470,76 +469,80 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             return result;
         }
 
-        private void updateAgentStatus() {
-            AgentControlClient client = new AgentControlClient(settings.data());
-            runAsync(client::status,
-                result -> status.setText("Agent: " + result),
-                exception -> status.setText("Agent unavailable: " + (exception.getMessage() == null
-                    ? client.connectionHelp() : exception.getMessage())));
-        }
-
         private void showSelected() {
             RecordingSummary selected = recordingList.getSelectedValue();
             nativeDebug.setEnabled(false);
             history.reset();
             graph.setTrace(new RequestTrace(null, 2, java.util.Collections.emptyMap(), java.util.Collections.emptyMap()));
-            details.setText("");
+            ReDebugBundle.raw(details, "");
             if (selected == null) return;
             history.open(selected.directory, trace -> {
                 nativeDebug.setEnabled(true);
                 graph.setTrace(trace);
-                details.setText(recordingHeader(selected, trace));
+                ReDebugBundle.content(details, recordingHeader(selected, trace));
             });
         }
 
-        private static String recordingHeader(RecordingSummary recording, RequestTrace trace) {
-            return recording.method() + " " + recording.url() + "\nSchema: v" + trace.schemaVersion
-                + "\nCalls: " + trace.calls.size() + "\nRecorded at: " + recording.metadata.getProperty("started.at", "")
-                + "\nResponse: " + recording.metadata.getProperty("response.status", "unknown")
-                + "\nDuration (ns): " + recording.metadata.getProperty("duration.nanos", "unknown")
-                + "\nTrace truncated: " + recording.metadata.getProperty("trace.truncated", "unknown")
-                + "\nTruncation reason: " + recording.metadata.getProperty("trace.truncation.reason", "")
-                + "\nAsync rejected / cancelled / timed out / dropped: "
-                + recording.metadata.getProperty("async.rejected", "0") + " / "
-                + recording.metadata.getProperty("async.cancelled", "0") + " / "
-                + recording.metadata.getProperty("async.timed.out", "0") + " / "
-                + recording.metadata.getProperty("async.dropped", "0")
-                + "\nRequest body truncated: " + recording.metadata.getProperty("request.body.truncated", "unknown");
+        private static ReDebugBundle.Text recordingHeader(RecordingSummary recording, RequestTrace trace) {
+            List<Object> parts = new ArrayList<>(); parts.add(recording.method() + " " + recording.url());
+            String[][] fields = {{"Service", "service.name"}, {"Module", "service.module"}, {"Main class", "service.main.class"},
+                {"PID", "service.process.id"}, {"Agent instance", "service.instance.id"}, {"Schema", ""}, {"Calls", ""},
+                {"Recorded at", "started.at"}, {"Response", "response.status"}, {"Duration (ns)", "duration.nanos"},
+                {"Trace truncated", "trace.truncated"}, {"Truncation reason", "trace.truncation.reason"},
+                {"Async rejected / cancelled / timed out / dropped", ""}, {"Request body truncated", "request.body.truncated"}};
+            for (String[] field : fields) {
+                parts.add("\n"); parts.add(ReDebugBundle.term(field[0])); parts.add(": ");
+                parts.add(switch (field[0]) {
+                    case "Service" -> recording.metadata.getProperty("service.name") == null ? ReDebugBundle.term("Unknown service") : recording.serviceName();
+                    case "Schema" -> "v" + trace.schemaVersion;
+                    case "Calls" -> trace.calls.size();
+                    case "Async rejected / cancelled / timed out / dropped" -> recording.metadata.getProperty("async.rejected", "0") + " / "
+                        + recording.metadata.getProperty("async.cancelled", "0") + " / " + recording.metadata.getProperty("async.timed.out", "0") + " / " + recording.metadata.getProperty("async.dropped", "0");
+                    default -> recording.metadata.getProperty(field[1], "");
+                });
+            }
+            return new ReDebugBundle.Text(parts);
         }
 
         private void replay(boolean armFirst) {
             if (!onlineActive()) return;
             RecordingSummary selected = recordingList.getSelectedValue();
             if (selected == null) {
-                showError("Select a recording first.");
+                showError(ReDebugBundle.message("Select a recording first."));
                 return;
             }
             if (!saveSettings()) return;
+            List<AgentEndpoint> targets = services.selected();
+            if (armFirst && targets.size() != 1) { showError(ReDebugBundle.message("Select exactly one service for Record + resend.")); return; }
+            final AgentControlClient replayClient = armFirst ? new AgentControlClient(settings.data(), targets.get(0)) : null;
             final String replayBase = settings.data().replayBaseUrl;
             final java.net.URI target;
             try { target = RequestReplayer.targetUri(selected.url(), replayBase); }
             catch (IllegalArgumentException exception) { showError(exception.getMessage()); return; }
-            String warning = "This sends " + selected.method() + " " + target
-                + " again and may repeat database or external side effects.";
-            if (Messages.showYesNoDialog(project, warning, "Replay Recorded Request",
+            if (armFirst && replayBase.isBlank() && !selected.serviceName().equals("Unknown service")
+                && !selected.serviceName().equals(targets.get(0).name())) {
+                showError(ReDebugBundle.message("This recording belongs to another service. Set Replay base URL to the selected service before recording a replay.")); return;
+            }
+            String warning = (armFirst ? ReDebugBundle.message("Recording target: %s\n", targets.get(0)) : "")
+                + ReDebugBundle.message("This sends %s %s again and may repeat database or external side effects.", selected.method(), target);
+            if (Messages.showYesNoDialog(project, warning, ReDebugBundle.message("Replay Recorded Request"),
                 Messages.getWarningIcon()) != Messages.YES) return;
 
-            status.setText(armFirst ? "Arming recorder and replaying..." : "Replaying...");
+            ReDebugBundle.text(status, armFirst ? "Arming recorder and replaying..." : "Replaying...");
             runAsync(() -> {
                 RequestReplayer.validateRecording(selected);
                 String requestId = armFirst ? java.util.UUID.randomUUID().toString() : "";
-                AgentControlClient client = new AgentControlClient(settings.data());
-                if (armFirst) client.arm(selected.method(), target.getRawPath(), "X-ReDebug-Request-ID", requestId);
+                if (armFirst) replayClient.arm(selected.method(), target.getRawPath(), "X-ReDebug-Request-ID", requestId);
                 try { return RequestReplayer.replay(selected, replayBase, requestId); }
                 catch (Exception failure) {
-                    if (armFirst) try { client.disarm(); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+                    if (armFirst) try { replayClient.disarm(); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
                     throw failure;
                 }
             }, result -> {
-                replayResult.setText(selected.method() + " " + target + "\n\n" + result);
+                ReDebugBundle.raw(replayResult, selected.method() + " " + target + "\n\n" + result);
                 replayResult.setCaretPosition(0);
                 inspector.setSelectedComponent(online);
-                status.setText("Replay completed");
+                ReDebugBundle.text(status, "Replay completed");
                 if (armFirst) refresh();
             });
         }
@@ -563,8 +566,8 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         }
 
         private void showError(String message) {
-            status.setText("Error: " + message);
-            Messages.showErrorDialog(project, message, "ReDebug");
+            ReDebugBundle.text(status, "Error: %s", ReDebugBundle.message(message));
+            Messages.showErrorDialog(project, ReDebugBundle.message(message), "ReDebug");
         }
     }
 

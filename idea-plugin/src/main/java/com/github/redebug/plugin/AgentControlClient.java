@@ -21,11 +21,22 @@ final class AgentControlClient {
         .build();
 
     AgentControlClient(RecorderSettings.Data settings) {
-        this.settings = new RecorderSettings.Data();
-        this.settings.controlPort = settings.controlPort; this.settings.token = settings.token;
-        this.settings.selectedAgentInstance = settings.selectedAgentInstance;
-        this.settings.requestMethod = settings.requestMethod; this.settings.requestPath = settings.requestPath;
-        this.settings.requestHeader = settings.requestHeader; this.settings.requestHeaderValue = settings.requestHeaderValue;
+        this.settings = snapshot(settings);
+    }
+
+    static RecorderSettings.Data snapshot(RecorderSettings.Data settings) {
+        RecorderSettings.Data copy = new RecorderSettings.Data();
+        copy.controlPort = settings.controlPort; copy.token = settings.token;
+        copy.selectedAgentInstance = settings.selectedAgentInstance;
+        copy.automaticControlPort = settings.automaticControlPort;
+        copy.requestMethod = settings.requestMethod; copy.requestPath = settings.requestPath;
+        copy.requestHeader = settings.requestHeader; copy.requestHeaderValue = settings.requestHeaderValue;
+        return copy;
+    }
+
+    AgentControlClient(RecorderSettings.Data settings, AgentEndpoint endpoint) {
+        this(settings);
+        this.settings.controlPort = endpoint.port(); this.settings.selectedAgentInstance = endpoint.instance();
     }
 
     String status() throws IOException, InterruptedException {
@@ -44,7 +55,33 @@ final class AgentControlClient {
             || !status.has("capabilities") || !status.getAsJsonArray("capabilities")
                 .contains(new com.google.gson.JsonPrimitive("requestFilter")))
             throw new IOException("Agent does not support precise recording. Restart the target application with the updated Agent.");
+        prepare(status);
         return send("arm", "POST", method, path, header, value);
+    }
+
+    String prepare() throws IOException, InterruptedException {
+        com.google.gson.JsonObject status;
+        try { status = com.google.gson.JsonParser.parseString(status()).getAsJsonObject(); }
+        catch (RuntimeException invalid) { throw new IOException("Invalid Agent status response", invalid); }
+        return prepare(status).toString();
+    }
+
+    private com.google.gson.JsonObject prepare(com.google.gson.JsonObject status) throws IOException, InterruptedException {
+        if (!status.has("capabilities") || !status.getAsJsonArray("capabilities").contains(new com.google.gson.JsonPrimitive("prepareInstrumentation"))) return status;
+        if (status.has("preparation") && "ready".equals(status.getAsJsonObject("preparation").get("phase").getAsString())) return status;
+        try { status = com.google.gson.JsonParser.parseString(send("prepare", "POST")).getAsJsonObject(); }
+        catch (RuntimeException invalid) { throw new IOException("Invalid Agent preparation response", invalid); }
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(2);
+        while (true) {
+            if (!status.has("preparation")) throw new IOException("Agent preparation state is missing");
+            String phase = status.getAsJsonObject("preparation").get("phase").getAsString();
+            if ("ready".equals(phase)) return status;
+            if ("failed".equals(phase)) throw new IOException("Agent preparation failed: " + (status.has("lastError") ? status.get("lastError").getAsString() : "restart the application"));
+            if (System.nanoTime() > deadline) throw new IOException("Agent preparation is still running. Check service status before retrying.");
+            Thread.sleep(100);
+            try { status = com.google.gson.JsonParser.parseString(status()).getAsJsonObject(); }
+            catch (RuntimeException invalid) { throw new IOException("Invalid Agent preparation response", invalid); }
+        }
     }
 
     String disarm() throws IOException, InterruptedException {

@@ -91,7 +91,7 @@ final class HistoryDebugProcess extends XDebugProcess {
         return new com.intellij.xdebugger.ui.XDebugTabLayouter() {
             @Override public void registerAdditionalContent(com.intellij.execution.ui.RunnerLayoutUi ui) {
                 navigationPanel = new HistoryNavigationPanel(HistoryDebugProcess.this);
-                ui.addContent(ui.createContent("ReDebugHistoryNavigation", navigationPanel, "History navigation", null, navigationPanel),
+                ui.addContent(ui.createContent("ReDebugHistoryNavigation", navigationPanel, ReDebugBundle.message("History navigation"), null, navigationPanel),
                     0, com.intellij.execution.ui.layout.PlaceInGrid.bottom, false);
             }
         };
@@ -108,35 +108,35 @@ final class HistoryDebugProcess extends XDebugProcess {
         add(top, "Next historical snapshot", com.intellij.icons.AllIcons.Actions.Forward, history -> history.move(1));
         add(top, "Last historical snapshot", com.intellij.icons.AllIcons.Actions.Play_last, HistorySession::last);
         add(top, "Back in history", com.intellij.icons.AllIcons.Actions.Undo, HistorySession::back);
-        top.add(new AnAction("Jump to snapshot…", "Jump directly to recorded data", com.intellij.icons.AllIcons.Actions.Search) {
+        top.add(new AnAction(ReDebugBundle.message("Jump to snapshot…"), ReDebugBundle.message("Jump directly to recorded data"), com.intellij.icons.AllIcons.Actions.Search) {
             @Override public void actionPerformed(AnActionEvent event) {
-                String input = Messages.showInputDialog(getSession().getProject(), "Recorded snapshot ID", "ReDebug History", null);
+                String input = Messages.showInputDialog(getSession().getProject(), ReDebugBundle.message("Recorded snapshot ID"), ReDebugBundle.message("ReDebug History"), null);
                 if (input == null) return;
-                try { if (!jump(Long.parseLong(input.trim()))) getSession().reportError("Snapshot was not captured; position unchanged"); }
-                catch (NumberFormatException invalid) { getSession().reportError("Enter a numeric snapshot ID"); }
+                try { if (!jump(Long.parseLong(input.trim()))) getSession().reportError(ReDebugBundle.message("Snapshot was not captured; position unchanged")); }
+                catch (NumberFormatException invalid) { getSession().reportError(ReDebugBundle.message("Enter a numeric snapshot ID")); }
             }
         });
-        for (HistorySession.Scope scope : HistorySession.Scope.values()) settings.add(new AnAction("History scope: " + scope) {
+        for (HistorySession.Scope scope : HistorySession.Scope.values()) settings.add(new AnAction(ReDebugBundle.message("History scope: %s", ReDebugBundle.message(scope.name()))) {
             @Override public void actionPerformed(AnActionEvent event) { transform(history -> history.setScope(scope)); }
         });
-        top.add(new AnAction("Filter historical snapshots…", "Filter recorded positions", com.intellij.icons.AllIcons.General.Filter) {
+        top.add(new AnAction(ReDebugBundle.message("Filter historical snapshots…"), ReDebugBundle.message("Filter recorded positions"), com.intellij.icons.AllIcons.General.Filter) {
             @Override public void actionPerformed(AnActionEvent event) {
-                String filter = Messages.showInputDialog(getSession().getProject(), "Class / method contains (empty clears filter)", "History Filter", null);
+                String filter = Messages.showInputDialog(getSession().getProject(), ReDebugBundle.message("Class / method contains (empty clears filter)"), ReDebugBundle.message("History Filter"), null);
                 if (filter == null) return;
-                String line = Messages.showInputDialog(getSession().getProject(), "Source line (empty means all lines)", "History Filter", null);
+                String line = Messages.showInputDialog(getSession().getProject(), ReDebugBundle.message("Source line (empty means all lines)"), ReDebugBundle.message("History Filter"), null);
                 if (line == null) return;
                 try {
                     int number = line.isBlank() ? -1 : Integer.parseInt(line.trim());
                     if (number != -1 && number < 1) throw new NumberFormatException();
                     transform(history -> history.filter(filter, number));
-                } catch (NumberFormatException invalid) { getSession().reportError("Enter a positive source line or leave it empty"); }
+                } catch (NumberFormatException invalid) { getSession().reportError(ReDebugBundle.message("Enter a positive source line or leave it empty")); }
             }
         });
     }
     private void add(DefaultActionGroup group, String label, javax.swing.Icon icon, Consumer<HistorySession> operation) {
-        group.add(new AnAction(label, "Read-only navigation through recorded data", icon) {
+        group.add(new AnAction(ReDebugBundle.message(label), ReDebugBundle.message("Read-only navigation through recorded data"), icon) {
             @Override public void actionPerformed(AnActionEvent event) { navigate(operation); }
-            @Override public void update(AnActionEvent event) { event.getPresentation().setEnabled(!stopped); }
+            @Override public void update(AnActionEvent event) { event.getPresentation().setText(ReDebugBundle.message(label)); event.getPresentation().setEnabled(!stopped); }
             @Override public ActionUpdateThread getActionUpdateThread() { return ActionUpdateThread.EDT; }
         });
     }

@@ -109,7 +109,7 @@ final class FrameSnapshot {
         this.variables = variables instanceof SnapshotVariables ? variables : List.copyOf(variables);
     }
 
-    @Override public String toString() { return line < 0 ? "method entry" : "line " + line; }
+    @Override public String toString() { return line < 0 ? ReDebugBundle.message("method entry") : ReDebugBundle.message("line %s", line); }
 }
 
 final class CapturedValue {

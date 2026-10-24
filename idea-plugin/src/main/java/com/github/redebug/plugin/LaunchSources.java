@@ -11,47 +11,53 @@ import java.util.regex.*;
 
 /** Hash source files at launch; this identifies the launch checkout, not proof of compiler inputs. */
 final class LaunchSources {
-    private static final Pattern PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;");
-    static Path capture(Project project, String includes) {
+    private static final com.intellij.openapi.util.Key<SourceFingerprintCache> CACHE = com.intellij.openapi.util.Key.create("redebug.launch.sources");
+    private static SourceFingerprintCache cache(Project project) {
+        synchronized (project) {
+            SourceFingerprintCache cache = project.getUserData(CACHE);
+            if (cache != null) return cache;
+            cache = new SourceFingerprintCache(); project.putUserData(CACHE, cache);
+            SourceFingerprintCache target = cache;
+            project.getMessageBus().connect(project).subscribe(com.intellij.openapi.vfs.VirtualFileManager.VFS_CHANGES,
+                new com.intellij.openapi.vfs.newvfs.BulkFileListener() {
+                    @Override public void after(java.util.List<? extends com.intellij.openapi.vfs.newvfs.events.VFileEvent> events) {
+                        for (var event : events) {
+                            target.invalidate(Path.of(event.getPath()));
+                            if (event instanceof com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent move)
+                                target.invalidate(Path.of(move.getOldParent().getPath(), move.getFile().getName()));
+                            if (event instanceof com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent change
+                                && com.intellij.openapi.vfs.VirtualFile.PROP_NAME.equals(change.getPropertyName()))
+                                target.invalidate(Path.of(change.getFile().getParent().getPath(), String.valueOf(change.getOldValue())));
+                        }
+                    }
+                });
+            return cache;
+        }
+    }
+    static Path capture(Project project, String includes) { return capture(project, includes, null); }
+    static Path capture(Project project, String includes, com.intellij.openapi.module.Module module) {
         try {
             String base = project.getBasePath();
             if (base == null || includes.isBlank()) return null;
+            long start = System.nanoTime();
             Path root = Path.of(base).toAbsolutePath().normalize();
-            List<Path> sources = ReadAction.compute(() -> Arrays.stream(ProjectRootManager.getInstance(project).getContentSourceRoots())
+            List<Path> sources = ReadAction.compute(() -> Arrays.stream(module == null
+                ? ProjectRootManager.getInstance(project).getContentSourceRoots()
+                : com.intellij.openapi.roots.OrderEnumerator.orderEntries(module).recursively().withoutLibraries().withoutSdk().sources().getRoots())
                 .filter(file -> file.isInLocalFileSystem()).map(file -> Path.of(file.getPath())).toList());
-            Properties index = new Properties();
-            Set<String> seen = new HashSet<>();
-            int count = 0; boolean truncated = false;
-            scan: for (Path source : sources) {
-                if (!source.startsWith(root)) continue;
-                try (var files = Files.walk(source)) {
-                    for (Path file : (Iterable<Path>) files.filter(path -> path.toString().endsWith(".java") && Files.isRegularFile(path))::iterator) {
-                        com.intellij.openapi.progress.ProgressManager.checkCanceled();
-                        if (++count > 10000) { truncated = true; break scan; }
-                        if (Files.size(file) > 2 * 1024 * 1024) continue;
-                        String text = Files.readString(file); Matcher match = PACKAGE.matcher(text);
-                        if (!match.find()) continue;
-                        String pkg = match.group(1);
-                        if (Arrays.stream(includes.split(",")).map(String::trim).noneMatch(prefix -> !prefix.isEmpty()
-                            && (pkg.equals(prefix) || pkg.startsWith(prefix + ".")))) continue;
-                        String type = pkg + "." + file.getFileName().toString().replaceFirst("\\.java$", "");
-                        String relative = root.relativize(file).toString().replace('\\', '/');
-                        if (!seen.add(type)) {
-                            if (!relative.equals(index.getProperty("path." + type))) index.setProperty("hash." + type, "ambiguous");
-                            continue;
-                        }
-                        index.setProperty("hash." + type, hash(text)); index.setProperty("path." + type, relative);
-                        if (serialized(index).length > 60 * 1024) {
-                            index.remove("hash." + type); index.remove("path." + type); truncated = true; break scan;
-                        }
-                    }
-                }
-            }
-            index.setProperty("source.capture", "launch-checkout"); index.setProperty("source.index.truncated", Boolean.toString(truncated));
+            SourceFingerprintCache.Result snapshot = cache(project).capture(root, sources, includes,
+                java.util.concurrent.TimeUnit.SECONDS.toNanos(2), com.intellij.openapi.progress.ProgressManager::checkCanceled);
+            Properties index = snapshot.index();
             String commit = git(root, "rev-parse", "HEAD");
             if (commit.matches("[0-9a-f]{40,64}")) index.setProperty("source.git.commit", commit);
+            byte[] bytes = SourceFingerprintCache.encode(index);
+            if (bytes.length > 60 * 1024) throw new java.io.IOException("Source index budget exceeded");
             Path destination = Files.createTempFile("redebug-launch-sources-", ".properties");
-            Files.write(destination, serialized(index)); destination.toFile().deleteOnExit(); return destination;
+            Files.write(destination, bytes); destination.toFile().deleteOnExit();
+            System.err.println("[ReDebug] Source fingerprints: " + (snapshot.hit() ? "cached" : "scanned")
+                + "; filesRead=" + snapshot.filesRead() + "; truncated=" + index.getProperty("source.index.truncated")
+                + "; elapsedMs=" + (System.nanoTime() - start) / 1000000);
+            return destination;
         } catch (com.intellij.openapi.progress.ProcessCanceledException cancelled) { throw cancelled; }
         catch (Exception unavailable) {
             System.err.println("[ReDebug] Source fingerprint capture unavailable: " + unavailable.getClass().getSimpleName()); return null;
@@ -73,8 +79,5 @@ final class LaunchSources {
         } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return ""; }
         catch (java.io.IOException unavailable) { return ""; }
         finally { if (process != null && process.isAlive()) process.destroyForcibly(); }
-    }
-    private static byte[] serialized(Properties index) throws java.io.IOException {
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(); index.store(out, "ReDebug launch source fingerprints"); return out.toByteArray();
     }
 }

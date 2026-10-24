@@ -36,6 +36,7 @@ dependencies {
     compileOnly 'jakarta.servlet:jakarta.servlet-api:6.0.0'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testImplementation 'com.h2database:h2:2.2.224'
     // Match the framework version used by sample-app for real executor-advice verification.
     testImplementation 'org.springframework:spring-context:6.1.6'
     // Deliberately incompatible host ASM to verify the distributed agent's isolation.
@@ -63,7 +64,7 @@ tasks.register('fatAgentJar', com.github.jengelman.gradle.plugins.shadow.tasks.S
             'Implementation-Version': project.version.toString(),
             'Multi-Release': 'true',
             'Can-Redefine-Classes': 'false',
-            'Can-Retransform-Classes': 'false'
+            'Can-Retransform-Classes': 'true'
         )
     }
 

@@ -12,6 +12,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 
 ## 当前能力
 
+- 界面默认中文，可在 ReDebug 顶部切换为 English；切换立即生效并记住选择，详见[界面语言说明](docs/ui-language.zh-CN.md)。
 - 插件兼容范围从 IntelliJ IDEA 2023.1 开始，`since-build=231`。
 - 以 IntelliJ IDEA 2023.1.5 作为最老编译基线。
 - 开发运行与真实窗口验收统一使用 IntelliJ IDEA 2026；当前验收版本为 2026.2.1。编译基线与安装兼容范围保持不变。
@@ -73,7 +74,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 3. 选择：
 
    ```text
-   idea-plugin/build/distributions/idea-plugin-0.3.0-SNAPSHOT.zip
+   idea-plugin/build/distributions/idea-plugin-0.5.1-SNAPSHOT.zip
    ```
 
 4. 重启 IDEA。
@@ -131,8 +132,8 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 ### 构建产物
 
 ```text
-agent/build/libs/redebug-agent-0.3.0-SNAPSHOT-all.jar
-idea-plugin/build/distributions/idea-plugin-0.3.0-SNAPSHOT.zip
+agent/build/libs/redebug-agent-0.5.1-SNAPSHOT-all.jar
+idea-plugin/build/distributions/idea-plugin-0.5.1-SNAPSHOT.zip
 ```
 
 通常只需要安装插件 ZIP。插件包中已经包含 `redebug-agent.jar`，不需要单独
@@ -324,3 +325,17 @@ redebug-recordings/<时间戳-id>/
 实现与验收记录见 [0.3.0 增强交付](docs/enhancements-0.3.0.zh-CN.md)。
 
 界面布局与最新验收见 [UI 优化记录](docs/ui-refresh.zh-CN.md)。
+
+## 多 Spring Boot 服务
+
+在 `Settings → Connection & filters` 保持 `Automatic control port` 启用，重新从 IDEA 启动各个 Spring Boot 配置。
+在 `Online operations` 中同时查看服务名、模块、PID、控制端口、启动类和录制状态；支持多选后录制或取消等待，也可使用 `Record all services` / `Disarm all services`。
+在线页可见时每 5 秒刷新，离开在线页即停止轮询。每个进程仅录制下一次匹配请求，不会自动持续录制所有流量。
+录制列表、搜索及请求详情展示来源服务，旧记录显示 `Unknown service`。完整使用和验收见 [多服务监听说明](docs/multi-service-monitoring.zh-CN.md)。
+
+
+### 启动性能（0.5）
+
+业务增强合并为单次 ASM 管线，并新增源码指纹缓存、启动配置/模块覆盖与可选轻量启动。大型项目可在 Settings → Capture 将 Startup instrumentation 设为 `lazy`，在首次录制前自动完成增强准备。默认 `eager` 保留立即增强行为。
+
+性能数据、使用方式与验收边界见 [启动性能优化交付](docs/startup-performance-delivery.zh-CN.md)。

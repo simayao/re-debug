@@ -778,6 +778,12 @@ public final class Recorder {
             StringBuilder json = new StringBuilder(512).append('{');
             append(json, "schemaVersion", 2).append(',');
             append(json, "agentVersion", ReDebugAgent.version()).append(',');
+            json.append("\"service\":{");
+            append(json, "name", recording.config.runName).append(',');
+            append(json, "module", recording.config.moduleName).append(',');
+            append(json, "mainClass", recording.config.mainClass).append(',');
+            append(json, "processId", ControlServer.processId()).append(',');
+            append(json, "instanceId", recording.config.instanceId).append("},");
             append(json, "id", recording.id).append(',');
             append(json, "startedAt", Instant.ofEpochMilli(recording.startedEpochMillis).toString()).append(',');
             append(json, "durationNanos", recording.durationNanos).append(',');
@@ -797,6 +803,7 @@ public final class Recorder {
             append(json, "capturedEvents", recording.capturedEvents).append(',');
             json.append("\"truncated\":").append(recording.overflow).append(',');
             append(json, "truncationReason", recording.truncationReason).append(',');
+            json.append("\"instrumentation\":").append(PerformanceDiagnostics.json()).append(',');
             json.append("\"agentConfig\":{");
             append(json, "maxEvents", recording.config.maxEvents).append(',');
             append(json, "maxRecordingBytes", recording.config.maxRecordingBytes).append(',');
@@ -817,6 +824,11 @@ public final class Recorder {
             Properties properties = new Properties();
             properties.setProperty("schema.version", "1");
             properties.setProperty("agent.version", ReDebugAgent.version());
+            properties.setProperty("service.name", recording.config.runName);
+            properties.setProperty("service.module", recording.config.moduleName);
+            properties.setProperty("service.main.class", recording.config.mainClass);
+            properties.setProperty("service.process.id", ControlServer.processId());
+            properties.setProperty("service.instance.id", recording.config.instanceId);
             properties.setProperty("id", recording.id);
             properties.setProperty("started.at", Instant.ofEpochMilli(recording.startedEpochMillis).toString());
             properties.setProperty("duration.nanos", Long.toString(recording.durationNanos));

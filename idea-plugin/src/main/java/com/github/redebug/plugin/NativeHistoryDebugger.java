@@ -10,7 +10,7 @@ final class NativeHistoryDebugger {
     private NativeHistoryDebugger() {}
     static void open(Project project, HistorySession history) {
         if (history == null || history.cursor() == null) {
-            Messages.showInfoMessage(project, "Select a recording with captured line snapshots first.", "ReDebug History");
+            Messages.showInfoMessage(project, ReDebugBundle.message("Select a recording with captured line snapshots first."), ReDebugBundle.message("ReDebug History"));
             return;
         }
         HistorySession initial = history.copy();
@@ -30,14 +30,14 @@ final class NativeHistoryDebugger {
             }
             try {
                 String name = initial.index.trace.directory == null ? "recording" : initial.index.trace.directory.getFileName().toString();
-                manager.startSessionAndShowTab("ReDebug History · Read-only · " + name,
+                manager.startSessionAndShowTab(ReDebugBundle.message("ReDebug History · Read-only · %s", name),
                     null, new XDebugProcessStarter() {
                         @Override public XDebugProcess start(XDebugSession session) {
                             return new HistoryDebugProcess(session, initial);
                         }
                     });
             } catch (com.intellij.execution.ExecutionException failure) {
-                Messages.showErrorDialog(project, failure.getMessage(), "Cannot open ReDebug History");
+                Messages.showErrorDialog(project, failure.getMessage(), ReDebugBundle.message("Cannot open ReDebug History"));
             }
         }, ModalityState.NON_MODAL);
     }

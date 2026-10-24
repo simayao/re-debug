@@ -13,6 +13,15 @@ public final class JdbcCapture {
 
     private JdbcCapture() {}
 
+    public static void startupPrepared(Object statement, String sql) {
+        try { prepared(statement, sql); } catch (Throwable ignored) { }
+    }
+    public static void startupParameter(Object statement, int index, Object value) {
+        try { parameter(statement, index, value); } catch (Throwable ignored) { }
+    }
+    public static void startupClearParameters(Object statement) {
+        try { clearParameters(statement); } catch (Throwable ignored) { }
+    }
     public static void prepared(Object statement, String sql) {
         if (statement != null) STATEMENTS.put(statement, new StatementState(sql));
     }
@@ -31,6 +40,7 @@ public final class JdbcCapture {
 
     public static void executed(Object statement, String operation, String directSql,
                                 Object result, Throwable failure) {
+        if (!Recorder.isTracing()) return;
         StatementState state = state(statement, directSql);
         String sql = directSql == null || directSql.isEmpty() ? state.sql : directSql;
         Map<String, String> fields = new LinkedHashMap<String, String>();
@@ -48,6 +58,7 @@ public final class JdbcCapture {
     }
 
     public static void resultValue(Object resultSet, Object column, Object value) {
+        if (!Recorder.isTracing()) return;
         Map<String, String> fields = new LinkedHashMap<String, String>();
         fields.put("column", Recorder.safeValue(column));
         fields.put("value", Recorder.safeValue(value));

@@ -4,7 +4,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 
-record AgentEndpoint(long pid, int port, String instance, String name) {
+record AgentEndpoint(long pid, int port, String instance, String name, String module, String mainClass) {
     static List<AgentEndpoint> discover(Path recordings) throws IOException {
         Path directory = recordings.resolve(".agents");
         if (!Files.isDirectory(directory)) return List.of();
@@ -19,7 +19,7 @@ record AgentEndpoint(long pid, int port, String instance, String name) {
                     String instance = data.getProperty("instance", "");
                     if (port < 1 || port > 65535 || instance.isBlank()
                         || ProcessHandle.of(pid).filter(ProcessHandle::isAlive).isEmpty()) continue;
-                    endpoints.add(new AgentEndpoint(pid, port, instance, data.getProperty("name", "Java application")));
+                    endpoints.add(new AgentEndpoint(pid, port, instance, data.getProperty("name", "Java application"), data.getProperty("module", ""), data.getProperty("mainClass", "")));
                 } catch (IOException | RuntimeException invalid) { /* Stale or incomplete discovery entry. */ }
             }
         }

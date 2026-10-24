@@ -18,10 +18,10 @@ final class VariableTree {
     }
 
     private static DefaultMutableTreeNode node(String name, JsonElement value, int depth) {
-        if (value == null) return new DefaultMutableTreeNode(name + " = [not captured]");
+        if (value == null) return new DefaultMutableTreeNode(ReDebugBundle.parts(name + " = ", ReDebugBundle.term("[not captured]")));
         if (value.isJsonNull() || value.isJsonPrimitive()) return new DefaultMutableTreeNode(name + " = " + value);
         if (value.isJsonObject() && value.getAsJsonObject().has("ref")) {
-            return new DefaultMutableTreeNode(name + " → object #" + value.getAsJsonObject().get("ref"));
+            return new DefaultMutableTreeNode(ReDebugBundle.term("%s → object #%s", name, value.getAsJsonObject().get("ref")));
         }
         String label = name;
         if (value.isJsonArray()) label += " [" + value.getAsJsonArray().size() + "]";
@@ -31,9 +31,9 @@ final class VariableTree {
                 + object.get("type").getAsString() + (object.has("objectId") ? " #" + object.get("objectId") : "");
         }
         return new LazyNode(label, result -> {
-            if (depth >= 32) { result.add(new DefaultMutableTreeNode("[viewer depth limit]")); return; }
+            if (depth >= 32) { result.add(new DefaultMutableTreeNode(ReDebugBundle.term("[viewer depth limit]"))); return; }
             for (Map.Entry<String, JsonElement> child : FrozenValue.children(value)) {
-                if ("[capture truncated]".equals(child.getKey())) result.add(new DefaultMutableTreeNode(child.getKey()));
+                if ("[capture truncated]".equals(child.getKey())) result.add(new DefaultMutableTreeNode(ReDebugBundle.term(child.getKey())));
                 else result.add(node(child.getKey(), child.getValue(), depth + 1));
             }
         });

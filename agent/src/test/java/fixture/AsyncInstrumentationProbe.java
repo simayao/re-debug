@@ -7,6 +7,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class AsyncInstrumentationProbe {
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("prepare")) {
+            Class.forName("fixture.QueueTaskExecutor");
+            InstrumentationProbeSupport.prepare();
+        }
         try { run(); }
         catch (Throwable failure) { failure.printStackTrace(); System.exit(1); }
     }

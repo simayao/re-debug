@@ -156,26 +156,28 @@ final class HistorySession {
         return frame != null && frame.snapshotId != position && jump(frame.snapshotId);
     }
 
-    String differences() {
+    String differences() { return differenceText().value(); }
+
+    ReDebugBundle.Text differenceText() {
         FrameSnapshot current = observedSnapshot();
-        if (current == null) return "Variables not captured";
+        if (current == null) return ReDebugBundle.parts(ReDebugBundle.term("Variables not captured"));
         FrameSnapshot previous = index.atOrBefore(observedCallId, current.snapshotId - 1);
-        if (previous == null) return "No earlier snapshot in this invocation";
+        if (previous == null) return ReDebugBundle.parts(ReDebugBundle.term("No earlier snapshot in this invocation"));
         Map<String, com.google.gson.JsonElement> before = new LinkedHashMap<>(), after = new LinkedHashMap<>();
         for (CapturedValue value : previous.variables) before.put(value.name, value.value);
         for (CapturedValue value : current.variables) after.put(value.name, value.value);
         Set<String> names = new LinkedHashSet<>(before.keySet()); names.addAll(after.keySet());
-        StringBuilder result = new StringBuilder("Captured differences #" + previous.snapshotId + " → #" + current.snapshotId
-            + " (same invocation; omitted data is unknown)\n");
+        java.util.List<Object> result = new java.util.ArrayList<>();
+        result.add(ReDebugBundle.term("Captured differences #%s → #%s (same invocation; omitted data is unknown)\n", previous.snapshotId, current.snapshotId));
         int changed = 0;
         for (String name : names) {
             if (before.containsKey(name) == after.containsKey(name) && Objects.equals(before.get(name), after.get(name))) continue;
             changed++;
-            result.append(name).append(": ").append(before.containsKey(name) ? compact(before.get(name)) : "[not captured]")
-                .append(" → ").append(after.containsKey(name) ? compact(after.get(name)) : "[not captured]").append('\n');
+            result.add(name + ": "); result.add(before.containsKey(name) ? compact(before.get(name)) : ReDebugBundle.term("[not captured]"));
+            result.add(" → "); result.add(after.containsKey(name) ? compact(after.get(name)) : ReDebugBundle.term("[not captured]")); result.add("\n");
         }
-        if (changed == 0) result.append("No captured differences");
-        return result.toString();
+        if (changed == 0) result.add(ReDebugBundle.term("No captured differences"));
+        return new ReDebugBundle.Text(result);
     }
 
     private static String compact(com.google.gson.JsonElement value) {

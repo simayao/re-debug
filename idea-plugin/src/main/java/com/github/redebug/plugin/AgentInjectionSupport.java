@@ -36,23 +36,37 @@ final class AgentInjectionSupport {
             return false;
         }
 
+        long injectionStart = System.nanoTime();
+        com.intellij.openapi.module.Module launchModule = null;
+        String moduleName = "";
+        if (configuration instanceof com.intellij.execution.configurations.ModuleBasedConfiguration<?, ?> moduleConfiguration) {
+            com.intellij.openapi.module.Module module = moduleConfiguration.getConfigurationModule().getModule();
+            if (module != null) { moduleName = module.getName(); launchModule = module; }
+        }
+        RecorderSettings.LaunchOptions scope = RecorderSettings.launchOptions(settings, runConfiguration.getName(), moduleName);
+        if (!scope.enabled()) return false;
         String options = "output64=" + encode(recorderSettings.outputDirectoryPath().toString())
-            + ";include64=" + encode(settings.includePackages)
+            + ";include64=" + encode(scope.includes())
+            + ";exclude64=" + encode(scope.excludes())
             + ";port=" + (settings.automaticControlPort ? 0 : settings.controlPort)
             + ";runName64=" + encode(runConfiguration.getName())
+            + ";mainClass64=" + encode(javaParameters.getMainClass() == null ? "" : javaParameters.getMainClass())
+            + ";moduleName64=" + encode(moduleName)
             + ";token=" + settings.token
+            + ";startupMode=" + settings.startupMode
             + ";stackMode=" + settings.stackMode
             + ";maxBodyBytes=" + settings.maxBodyBytes
             + ";maxEvents=" + settings.maxEvents;
         options += ";maxRecordingBytes=" + settings.maxRecordingBytes;
         options += ";asyncWaitMillis=" + settings.asyncWaitMillis + ";maxAsyncTasks=" + settings.maxAsyncTasks;
-        Path sources = LaunchSources.capture(runConfiguration.getProject(), settings.includePackages);
+        Path sources = LaunchSources.capture(runConfiguration.getProject(), scope.includes(), launchModule);
         if (sources != null) options += ";sourceIndex64=" + encode(sources.toString());
         options += ";redactedFields64=" + encode(settings.redactedFields) + ";redactJdbcParameters=" + settings.redactJdbcParameters;
         String argument = AGENT_PREFIX + agent.toAbsolutePath() + "=" + options;
         System.err.println("[ReDebug] Injecting agent for " + runConfiguration.getName()
-            + "; control=127.0.0.1:" + settings.controlPort + "; stackMode=" + settings.stackMode);
+            + "; control=" + (settings.automaticControlPort ? "automatic" : "127.0.0.1:" + settings.controlPort) + "; stackMode=" + settings.stackMode);
         javaParameters.getVMParametersList().add(argument);
+        System.err.println("[ReDebug] Launch preparation elapsedMs=" + (System.nanoTime() - injectionStart) / 1000000);
         return true;
     }
 

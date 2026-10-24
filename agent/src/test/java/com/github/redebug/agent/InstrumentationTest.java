@@ -54,6 +54,51 @@ final class InstrumentationTest {
             .contains("Application tracing is disabled"));
     }
 
+    @Test
+    void recordBootstrapFieldHandlesPreserveTracingAndTimeCapture() throws Exception {
+        Path source = temporary.resolve("RecordProbe.java");
+        Path classes = temporary.resolve("compiled");
+        Files.createDirectories(classes);
+        String code = "package fixture; public record RecordProbe(String name, int value) {"
+            + " public long time() { return System.currentTimeMillis(); }"
+            + " public static void main(String[] args) {"
+            + " com.github.redebug.agent.Recorder.RequestScope scope = com.github.redebug.agent.InstrumentationProbeSupport.begin();"
+            + " RecordProbe a = new RecordProbe(\"sample\", 7);"
+            + " if (!a.equals(new RecordProbe(\"sample\", 7)) || !a.toString().contains(\"sample\") || a.time() <= 0) throw new AssertionError();"
+            + " a.hashCode(); com.github.redebug.agent.InstrumentationProbeSupport.finish(scope);"
+            + " com.github.redebug.agent.InstrumentationProbeSupport.assertIdle();"
+            + " System.out.println(\"PROBE_OK\"); System.exit(0); } }";
+        Files.write(source, code.getBytes(StandardCharsets.UTF_8));
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+            "--release", "17", "-g", "-cp", System.getProperty("redebug.test.classpath"),
+            "-d", classes.toString(), source.toString()));
+        Path recording = runProbe(";include64=Zml4dHVyZQ", "fixture.RecordProbe");
+        assertTrue(Files.size(recording.resolve("snapshots.jsonl")) > 0);
+        assertTrue(new String(Files.readAllBytes(recording.resolve("interactions.jsonl")), StandardCharsets.UTF_8)
+            .contains("\"category\":\"TIME\""));
+    }
+
+    @Test
+    void lazyModeRetransformsPreviouslyLoadedClassesAndSeparateLoadersExactlyOnce() throws Exception {
+        Path recording = runProbe(";include64=Zml4dHVyZQ;startupMode=lazy", "fixture.LazyPreparationProbe");
+        String calls = new String(Files.readAllBytes(recording.resolve("calls.jsonl")), StandardCharsets.UTF_8);
+        assertTrue(calls.contains("\"methodName\":\"work\""), calls);
+        assertTrue(calls.contains("fixture.LazyPreparationProbe$Child"), calls);
+        String interactions = new String(Files.readAllBytes(recording.resolve("interactions.jsonl")), StandardCharsets.UTF_8);
+        assertEquals(2, interactions.split("\"category\":\"TIME\"", -1).length - 1, interactions);
+        assertTrue(Files.size(recording.resolve("snapshots.jsonl")) > 0);
+    }
+
+    @Test
+    void lazyModePreservesSqlAndBoundParametersCreatedDuringStartup() throws Exception {
+        Path recording = runProbe(";include64=Zml4dHVyZQ;startupMode=lazy;redactJdbcParameters=false", "fixture.LazyJdbcProbe");
+        String events = new String(Files.readAllBytes(recording.resolve("interactions.jsonl")), StandardCharsets.UTF_8);
+        assertTrue(events.contains("select ? as item"), events);
+        assertTrue(events.contains("startup-value"), events);
+        assertTrue(events.contains("JDBC_RESULT"), events + new String(Files.readAllBytes(temporary.resolve("process.log")), StandardCharsets.UTF_8));
+        assertFalse(events.contains("discarded"), events);
+    }
+
     private Path runProbe(String includeOption) throws Exception {
         return runProbe(includeOption, "fixture.InstrumentationProbe");
     }
@@ -69,6 +114,15 @@ final class InstrumentationTest {
 
     private Path runProbe(String includeOption, String mainClass) throws Exception {
         return runProbe(includeOption, mainClass, false);
+    }
+
+    @Test
+    void lazyModeCapturesPreviouslyLoadedSpringExecutorsWithoutDuplicateLeases() throws Exception {
+        Path recording = runProbe(";include64=Zml4dHVyZQ;startupMode=lazy", "fixture.AsyncInstrumentationProbe");
+        String manifest = new String(Files.readAllBytes(recording.resolve("recording.json")), StandardCharsets.UTF_8);
+        assertTrue(manifest.contains("\"rejected\":3"), manifest);
+        assertTrue(manifest.contains("\"cancelled\":4"), manifest);
+        assertTrue(manifest.contains("\"timedOut\":0"), manifest);
     }
 
     @Test
@@ -96,10 +150,14 @@ final class InstrumentationTest {
             "-Xverify:all", "-javaagent:" + System.getProperty("redebug.test.agentJar") + "=" + options,
             "-cp", (oldHostAsm ? System.getProperty("redebug.test.hostAsm") + java.io.File.pathSeparator : "")
                 + System.getProperty("redebug.test.agentJar") + java.io.File.pathSeparator
-                + System.getProperty("redebug.test.classpath"), mainClass)
+                + temporary.resolve("compiled") + java.io.File.pathSeparator
+                + System.getProperty("redebug.test.classpath"), mainClass, includeOption.contains("startupMode=lazy") ? "prepare" : "eager")
             .redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
-            assertTrue(process.waitFor(30, TimeUnit.SECONDS), "probe timed out");
+            assertTrue(process.waitFor(30, TimeUnit.SECONDS), () -> {
+                try { return "probe timed out: " + new String(Files.readAllBytes(log), StandardCharsets.UTF_8); }
+                catch (java.io.IOException unavailable) { return "probe timed out"; }
+            });
             String logs = new String(Files.readAllBytes(log), StandardCharsets.UTF_8);
             assertEquals(0, process.exitValue(), logs);
             assertTrue(logs.contains("PROBE_OK"), logs);

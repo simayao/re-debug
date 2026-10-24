@@ -15,7 +15,7 @@ final class HistoryNavigationPanel extends JPanel {
     private boolean updating;
     private final JTextField variable = new JTextField(12);
     private final JTextArea differences = new JTextArea(3, 60);
-    private SwingWorker<String, Void> differenceTask;
+    private SwingWorker<ReDebugBundle.Text, Void> differenceTask;
     HistoryNavigationPanel(HistoryDebugProcess process) {
         super(new BorderLayout(4, 4)); this.process = process;
         setBorder(BorderFactory.createEmptyBorder(6, 6, 4, 6));
@@ -58,8 +58,8 @@ final class HistoryNavigationPanel extends JPanel {
         header.add(position); add(header, BorderLayout.NORTH);
         ReDebugUi.readOnly(differences); differences.setLineWrap(true); differences.setWrapStyleWord(true);
         JTabbedPane content = new JTabbedPane();
-        content.addTab("Snapshots", ReDebugUi.scroll(snapshots));
-        content.addTab("Changes", ReDebugUi.scroll(differences));
+        ReDebugBundle.tab(content, "Snapshots", ReDebugUi.scroll(snapshots));
+        ReDebugBundle.tab(content, "Changes", ReDebugUi.scroll(differences));
         add(content, BorderLayout.CENTER);
         snapshots.setFixedCellHeight(26); snapshots.setFixedCellWidth(800);
         snapshots.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
@@ -67,7 +67,7 @@ final class HistoryNavigationPanel extends JPanel {
             @Override public java.awt.Component getListCellRendererComponent(JList<?> list, Object value, int row, boolean selected, boolean focus) {
                 JLabel label = (JLabel) super.getListCellRendererComponent(list, value, row, selected, focus);
                 FrameSnapshot frame = (FrameSnapshot) value;
-                label.setText("#" + frame.snapshotId + " · call #" + frame.callId + " · " + frame + " · +" + frame.offsetNanos + " ns");
+                ReDebugBundle.raw(label, "#" + frame.snapshotId + " · call #" + frame.callId + " · " + frame + " · +" + frame.offsetNanos + " ns");
                 return label;
             }
         });
@@ -79,27 +79,28 @@ final class HistoryNavigationPanel extends JPanel {
             if (!updating) process.transform(history -> history.setScope(selected));
         });
         id.addActionListener(event -> jump()); filter.addActionListener(event -> filter()); line.addActionListener(event -> filter());
+        ReDebugBundle.register(this);
         refresh(process.controller().view());
     }
     void refresh(HistoryView view) {
         if (differenceTask != null) { differenceTask.cancel(true); differenceTask = null; }
-        if (view == null) { position.setText("History session stopped"); differences.setText(""); snapshots.setModel(new DefaultListModel<>()); displayed = List.of(); return; }
+        if (view == null) { ReDebugBundle.text(position, "History session stopped"); ReDebugBundle.raw(differences, ""); snapshots.setModel(new DefaultListModel<>()); displayed = List.of(); return; }
         HistorySession history = process.controller().copy();
         if (history == null) return;
         updating = true;
         try {
-            differences.setText("Loading captured differences…");
+            ReDebugBundle.text(differences, "Loading captured differences…");
             differenceTask = new SwingWorker<>() {
-                @Override protected String doInBackground() { return history.differences(); }
+                @Override protected ReDebugBundle.Text doInBackground() { return history.differenceText(); }
                 @Override protected void done() {
                     if (isCancelled() || !process.controller().isCurrent(view.version())) return;
-                    try { differences.setText(get()); differences.setCaretPosition(0); }
-                    catch (Exception failure) { differences.setText("Captured differences unavailable"); }
+                    try { ReDebugBundle.content(differences, get()); differences.setCaretPosition(0); }
+                    catch (Exception failure) { ReDebugBundle.text(differences, "Captured differences unavailable"); }
                 }
             };
             differenceTask.execute();
             scope.setSelectedItem(history.scope());
-            filter.setText(history.filterText()); line.setText(history.sourceLine() < 0 ? "" : Integer.toString(history.sourceLine()));
+            ReDebugBundle.raw(filter, history.filterText()); ReDebugBundle.raw(line, history.sourceLine() < 0 ? "" : Integer.toString(history.sourceLine()));
             if (displayed != history.visible()) {
                 displayed = history.visible();
                 List<FrameSnapshot> rows = displayed;
@@ -112,15 +113,15 @@ final class HistoryNavigationPanel extends JPanel {
                 java.util.Comparator.comparingLong(frame -> frame.snapshotId));
             snapshots.setSelectedIndex(row >= 0 ? row : -1);
             if (row >= 0) snapshots.ensureIndexIsVisible(row);
-            position.setText("Cursor #" + (view.cursor() == null ? "none" : view.cursor().snapshotId)
-                + " · observing call #" + history.observedCallId() + " · " + displayed.size() + " visible snapshots"
-                + (row < 0 && view.cursor() != null ? " · cursor outside filter" : "")
-                + (view.diagnostics().isEmpty() ? "" : " · recording diagnostics available in Variables metadata"));
+            ReDebugBundle.text(position, "Cursor #%s · observing call #%s · %s visible snapshots%s%s",
+                view.cursor() == null ? ReDebugBundle.term("none") : view.cursor().snapshotId,
+                history.observedCallId(), displayed.size(), row < 0 && view.cursor() != null ? ReDebugBundle.term(" · cursor outside filter") : "",
+                view.diagnostics().isEmpty() ? "" : ReDebugBundle.term(" · recording diagnostics available in Variables metadata"));
         } finally { updating = false; }
     }
     private void jump() {
-        try { if (!process.jump(Long.parseLong(id.getText().trim()))) position.setText("Snapshot was not captured; position unchanged"); }
-        catch (NumberFormatException invalid) { position.setText("Enter a numeric snapshot ID"); }
+        try { if (!process.jump(Long.parseLong(id.getText().trim()))) ReDebugBundle.text(position, "Snapshot was not captured; position unchanged"); }
+        catch (NumberFormatException invalid) { ReDebugBundle.text(position, "Enter a numeric snapshot ID"); }
     }
     private void filter() {
         try {
@@ -128,10 +129,10 @@ final class HistoryNavigationPanel extends JPanel {
             if (number != -1 && number < 1) throw new NumberFormatException();
             String text = filter.getText();
             process.transform(history -> history.filter(text, number));
-            position.setText("Filtering local snapshots…");
-        } catch (NumberFormatException invalid) { position.setText("Enter a positive source line or leave it empty"); }
+            ReDebugBundle.text(position, "Filtering local snapshots…");
+        } catch (NumberFormatException invalid) { ReDebugBundle.text(position, "Enter a positive source line or leave it empty"); }
     }
     private static void button(JPanel panel, String label, Runnable action) {
-        JButton button = new JButton(label); button.addActionListener(event -> action.run()); panel.add(button);
+        JButton button = ReDebugBundle.button(label); button.addActionListener(event -> action.run()); panel.add(button);
     }
 }

@@ -13,6 +13,7 @@ public final class JdbcAdvice {
                             @Advice.Origin("#m") String operation,
                             @Advice.Return(typing = Assigner.Typing.DYNAMIC) Object result,
                             @Advice.Thrown Throwable failure) {
+        if (!Recorder.isTracing()) return;
         String sql = arguments.length > 0 && arguments[0] instanceof String
             ? (String) arguments[0] : null;
         JdbcCapture.executed(statement, operation, sql, result, failure);

@@ -74,6 +74,7 @@ tasks.withType(JavaCompile).configureEach {
 tasks.withType(Test).configureEach {
     dependsOn project(':agent').tasks.named('fatAgentJar')
     doFirst {
+        systemProperty 'redebug.ui.testLanguage', 'en'
         systemProperty 'redebug.history.agentJar', project(':agent').tasks.named('fatAgentJar').get().archiveFile.get().asFile.absolutePath
         systemProperty 'redebug.history.classpath', project(':agent').tasks.named('fatAgentJar').get().archiveFile.get().asFile.absolutePath + File.pathSeparator + sourceSets.test.runtimeClasspath.asPath
     }

@@ -22,9 +22,9 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     private final JList<HistoryIndex.StackLayer> stack = new JList<>(stackModel);
     private final JTree variables = new JTree(VariableTree.model(List.of()));
     private final JLabel banner = ReDebugUi.hint("Read-only history · Recorded data");
-    private final JLabel position = new JLabel("Select a recording");
-    private final JLabel provenance = new JLabel("Variables not captured");
-    private final JLabel navigation = new JLabel("Source is resolved against the current checkout; version is unverified.");
+    private final JLabel position = ReDebugBundle.label("Select a recording");
+    private final JLabel provenance = ReDebugBundle.label("Variables not captured");
+    private final JLabel navigation = ReDebugBundle.label("Source is resolved against the current checkout; version is unverified.");
     private final JTextArea diagnostics = new JTextArea(2, 50);
     private final JScrollPane diagnosticsScroll = ReDebugUi.scroll(diagnostics);
     private final JTextArea differences = new JTextArea();
@@ -37,7 +37,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     private List<FrameSnapshot> displayed = List.of();
     private SwingWorker<?, ?> worker;
     private SwingWorker<?, ?> variableWorker;
-    private SwingWorker<String, Void> differenceWorker;
+    private SwingWorker<ReDebugBundle.Text, Void> differenceWorker;
     private long version;
     private boolean updating;
     private boolean closed;
@@ -97,7 +97,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
                 JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, selected, focus);
                 FrameSnapshot frame = (FrameSnapshot) value;
                 CallNode call = session == null ? null : session.index.trace.calls.get(frame.callId);
-                label.setText("#" + frame.snapshotId + " · +" + String.format("%.3f", frame.offsetNanos / 1_000_000d)
+                ReDebugBundle.raw(label, "#" + frame.snapshotId + " · +" + String.format("%.3f", frame.offsetNanos / 1_000_000d)
                     + " ms · " + (call == null ? "[missing call #" + frame.callId + "]" : call.threadLabel() + " · " + call.label())
                     + " · " + frame);
                 return label;
@@ -116,10 +116,10 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         lower.getLeftComponent().setMinimumSize(new Dimension(90, 60));
         values.setMinimumSize(new Dimension(120, 60));
         lower.setPreferredSize(new Dimension(320, 200));
-        timeline.addTab("Snapshots", ReDebugUi.scroll(frames));
+        ReDebugBundle.tab(timeline, "Snapshots", ReDebugUi.scroll(frames));
         ReDebugUi.readOnly(differences); differences.setLineWrap(true); differences.setWrapStyleWord(true);
-        differences.setText("Use Captured differences in Filters and debug navigation to compare snapshots.");
-        timeline.addTab("Changes", ReDebugUi.scroll(differences));
+        ReDebugBundle.text(differences, "Use Captured differences in Filters and debug navigation to compare snapshots.");
+        ReDebugBundle.tab(timeline, "Changes", ReDebugUi.scroll(differences));
         timeline.addChangeListener(event -> { if (timeline.getSelectedIndex() == 1) loadDifferences(); });
         JSplitPane body = new JSplitPane(JSplitPane.VERTICAL_SPLIT, timeline, lower);
         body.setBorder(BorderFactory.createEmptyBorder());
@@ -160,10 +160,11 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         bind("alt END", "last", this::last);
         bind("alt BACK_SPACE", "back", this::back);
         bind("alt G", "jump", () -> jumpId.requestFocusInWindow());
+        ReDebugBundle.register(this);
     }
 
     private static void button(JPanel panel, String text, Runnable action) {
-        JButton button = new JButton(text); button.addActionListener(event -> action.run()); panel.add(button);
+        JButton button = ReDebugBundle.button(text); button.addActionListener(event -> action.run()); panel.add(button);
     }
     private void bind(String stroke, String name, Runnable action) {
         getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(KeyStroke.getKeyStroke(stroke), name);
@@ -175,7 +176,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     void open(Path directory, Consumer<RequestTrace> loaded) {
         reset();
         if (closed) return;
-        position.setText("Loading local recording...");
+        ReDebugBundle.text(position, "Loading local recording...");
         long token = version;
         SwingWorker<HistorySession, Void> task = new SwingWorker<>() {
             @Override protected HistorySession doInBackground() throws Exception {
@@ -185,7 +186,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
                 if (closed || token != version || isCancelled()) return;
                 try {
                     session = get(); worker = null;
-                    diagnostics.setText(String.join("\n", session.index.trace.diagnostics));
+                    ReDebugBundle.raw(diagnostics, String.join("\n", session.index.trace.diagnostics));
                     loaded.accept(session.index.trace);
                     render();
                 } catch (Exception exception) { loadFailure(exception); }
@@ -196,7 +197,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
 
     private void loadFailure(Exception exception) {
         Throwable cause = exception.getCause() == null ? exception : exception.getCause();
-        if (!(cause instanceof CancellationException)) position.setText("Cannot open recording: " + cause.getMessage());
+        if (!(cause instanceof CancellationException)) ReDebugBundle.text(position, "Cannot open recording: %s", cause.getMessage());
     }
     void reset() {
         cancelWork(); session = null; displayed = List.of(); source.clear(); selectedCall.accept(0L);
@@ -204,10 +205,10 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         try {
             frames.setModel(new FramesModel(displayed)); stackModel.clear();
             variables.setModel(VariableTree.model(List.of()));
-            filter.setText(""); line.setText(""); jumpId.setText(""); scope.setSelectedItem(HistorySession.Scope.REQUEST);
-            differences.setText(""); timeline.setSelectedIndex(0);
-            diagnostics.setText(""); position.setText("Select a recording"); provenance.setText("Variables not captured");
-            navigation.setText("Source is resolved against the current checkout; version is unverified.");
+            ReDebugBundle.raw(filter, ""); ReDebugBundle.raw(line, ""); ReDebugBundle.raw(jumpId, ""); scope.setSelectedItem(HistorySession.Scope.REQUEST);
+            ReDebugBundle.raw(differences, ""); timeline.setSelectedIndex(0);
+            ReDebugBundle.raw(diagnostics, ""); ReDebugBundle.text(position, "Select a recording"); ReDebugBundle.text(provenance, "Variables not captured");
+            ReDebugBundle.text(navigation, "Source is resolved against the current checkout; version is unverified.");
         } finally { updating = false; }
     }
     private void cancelWork() {
@@ -216,41 +217,41 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         if (variableWorker != null) { variableWorker.cancel(true); variableWorker = null; }
         if (differenceWorker != null) { differenceWorker.cancel(true); differenceWorker = null; }
     }
-    void cancelLoading() { cancelWork(); position.setText("Loading cancelled; current history retained"); }
-    @Override public void close() { reset(); closed = true; }
+    void cancelLoading() { cancelWork(); ReDebugBundle.text(position, "Loading cancelled; current history retained"); }
+    @Override public void close() { reset(); closed = true; ReDebugBundle.unregister(this); }
 
     void jump(long id) {
         if (session == null) return;
         cancelWork();
         List<FrameSnapshot> before = session.visible();
-        if (!session.jump(id)) { position.setText("Snapshot #" + id + " was not captured; position unchanged"); return; }
+        if (!session.jump(id)) { ReDebugBundle.text(position, "Snapshot #%s was not captured; position unchanged", id); return; }
         boolean expanded = before != session.visible();
         render();
-        if (expanded) position.setText(position.getText() + " · Jump cleared filters; showing entire request");
+        if (expanded) ReDebugBundle.text(position, "Jump cleared filters; showing entire request");
     }
     private void jumpFromField() {
         try { jump(Long.parseLong(jumpId.getText().trim())); }
-        catch (NumberFormatException exception) { position.setText("Enter a numeric snapshot ID"); }
+        catch (NumberFormatException exception) { ReDebugBundle.text(position, "Enter a numeric snapshot ID"); }
     }
     void selectCall(CallNode call) {
         if (session == null || call == null) return;
         cancelWork();
-        if (session.selectCall(call.callId)) { filter.setText(""); line.setText(""); }
+        if (session.selectCall(call.callId)) { ReDebugBundle.raw(filter, ""); ReDebugBundle.raw(line, ""); }
         render();
     }
     void observe(long callId) { if (session != null) { cancelWork(); session.observe(callId); render(); } }
     void move(int delta) { if (session != null) { cancelWork(); session.move(delta); render(); } }
     void first() { if (session != null) { cancelWork(); session.first(); render(); } }
     void last() { if (session != null) { cancelWork(); session.last(); render(); } }
-    void back() { if (session != null) { cancelWork(); session.back(); filter.setText(""); line.setText(""); render(); } }
+    void back() { if (session != null) { cancelWork(); session.back(); ReDebugBundle.raw(filter, ""); ReDebugBundle.raw(line, ""); render(); } }
     void changeScope(HistorySession.Scope value) {
         transform(copy -> copy.setScope(value));
     }
     private void applyFilter() {
         int sourceLine;
         try { sourceLine = line.getText().trim().isEmpty() ? -1 : Integer.parseInt(line.getText().trim()); }
-        catch (NumberFormatException exception) { position.setText("Line must be a number"); return; }
-        if (sourceLine == 0 || sourceLine < -1) { position.setText("Line must be positive or empty"); return; }
+        catch (NumberFormatException exception) { ReDebugBundle.text(position, "Line must be a number"); return; }
+        if (sourceLine == 0 || sourceLine < -1) { ReDebugBundle.text(position, "Line must be positive or empty"); return; }
         String text = filter.getText();
         transform(copy -> copy.filter(text, sourceLine));
     }
@@ -259,7 +260,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         cancelWork();
         HistorySession copy = session.copy();
         long token = version;
-        position.setText("Filtering recorded snapshots...");
+        ReDebugBundle.text(position, "Filtering recorded snapshots...");
         SwingWorker<HistorySession, Void> task = new SwingWorker<>() {
             @Override protected HistorySession doInBackground() { operation.accept(copy); return copy; }
             @Override protected void done() {
@@ -276,12 +277,12 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         updating = true;
         try {
             scope.setSelectedItem(session.scope());
-            filter.setText(session.filterText());
-            line.setText(session.sourceLine() < 0 ? "" : Integer.toString(session.sourceLine()));
+            ReDebugBundle.raw(filter, session.filterText());
+            ReDebugBundle.raw(line, session.sourceLine() < 0 ? "" : Integer.toString(session.sourceLine()));
             if (displayed != session.visible()) {
                 displayed = session.visible(); frames.setModel(new FramesModel(displayed));
             }
-            differences.setText("Use Captured differences to compare the current snapshot with its previous captured state.");
+            ReDebugBundle.text(differences, "Use Captured differences to compare the current snapshot with its previous captured state.");
             FrameSnapshot cursor = session.cursor();
             int row = cursor == null ? -1 : java.util.Collections.binarySearch(displayed, cursor,
                 java.util.Comparator.comparingLong(frame -> frame.snapshotId));
@@ -292,9 +293,10 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
             for (int i = 0; i < stackModel.size(); i++) {
                 if (stackModel.get(i).callId == session.observedCallId()) stack.setSelectedIndex(i);
             }
-            position.setText((cursor == null ? "No line snapshots for selected call" : "Cursor #" + cursor.snapshotId
-                + " · observing call #" + session.observedCallId()) + " · " + displayed.size() + " visible snapshots"
-                + (cursor != null && row < 0 ? " · cursor outside filter" : ""));
+            ReDebugBundle.text(position, "%s · %s visible snapshots%s", cursor == null
+                ? ReDebugBundle.term("No line snapshots for selected call")
+                : ReDebugBundle.term("Cursor #%s · observing call #%s", cursor.snapshotId, session.observedCallId()),
+                displayed.size(), cursor != null && row < 0 ? ReDebugBundle.term(" · cursor outside filter") : "");
             FrameSnapshot observed = session.observedSnapshot();
             if (variableWorker != null) variableWorker.cancel(true);
             variables.setModel(VariableTree.model(List.of()));
@@ -305,29 +307,30 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
                     @Override protected void done() {
                         if (closed || isCancelled() || token != version || session.observedSnapshot() != observed) return;
                         try { variables.setModel(get()); }
-                        catch (Exception failure) { diagnostics.setText("Recorded variables unavailable: " + failure.getMessage()); }
+                        catch (Exception failure) { ReDebugBundle.text(diagnostics, "Recorded variables unavailable: %s", failure.getMessage()); }
                     }
                 };
                 variableWorker.execute();
             }
-            String details = observed == null ? "Variables not captured for this stack layer"
-                : (cursor != null && observed.snapshotId == cursor.snapshotId ? "Captured state" : "Latest previously captured state")
-                    + " · snapshot #" + observed.snapshotId + " · +" + observed.offsetNanos + " ns · " + observed
-                    + (cursor == null ? "" : " · age " + Math.max(0, cursor.offsetNanos - observed.offsetNanos) + " ns");
-            provenance.setText(details); provenance.setToolTipText(details);
+            if (observed == null) ReDebugBundle.text(provenance, "Variables not captured for this stack layer");
+            else ReDebugBundle.text(provenance, "%s · snapshot #%s · +%s ns · %s%s",
+                ReDebugBundle.term(cursor != null && observed.snapshotId == cursor.snapshotId ? "Captured state" : "Latest previously captured state"),
+                observed.snapshotId, observed.offsetNanos, observed,
+                cursor == null ? "" : ReDebugBundle.term(" · age %s ns", Math.max(0, cursor.offsetNanos - observed.offsetNanos)));
+            provenance.setToolTipText(provenance.getText());
             CallNode call = session.index.trace.calls.get(session.observedCallId());
             source.clear();
             if (call != null) {
                 try {
-                    navigation.setText("Resolving historical source...");
+                    ReDebugBundle.text(navigation, "Resolving historical source...");
                     source.navigate(call, observed == null ? -1 : observed.line, message -> {
-                        navigation.setText("Historical position · " + message + " · Current source version unverified");
+                        ReDebugBundle.text(navigation, "Historical position · %s · Current source version unverified", ReDebugBundle.sourceMessage(message));
                         navigation.setToolTipText(navigation.getText());
                     });
                 } catch (RuntimeException unavailable) {
-                    navigation.setText("Source navigation unavailable; captured data remains readable");
+                    ReDebugBundle.text(navigation, "Source navigation unavailable; captured data remains readable");
                 }
-            } else navigation.setText("Historical source unavailable; captured data remains readable");
+            } else ReDebugBundle.text(navigation, "Historical source unavailable; captured data remains readable");
             navigation.setToolTipText(navigation.getText());
             selectedCall.accept(session.observedCallId());
             if (timeline.getSelectedIndex() == 1) loadDifferences();
@@ -343,13 +346,13 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         if (session == null) return;
         if (differenceWorker != null) differenceWorker.cancel(true);
         HistorySession copy = session.copy(); long token = version;
-        differences.setText("Loading captured differences…");
-        SwingWorker<String, Void> task = new SwingWorker<>() {
-            @Override protected String doInBackground() { return copy.differences(); }
+        ReDebugBundle.text(differences, "Loading captured differences…");
+        SwingWorker<ReDebugBundle.Text, Void> task = new SwingWorker<>() {
+            @Override protected ReDebugBundle.Text doInBackground() { return copy.differenceText(); }
             @Override protected void done() {
                 if (closed || isCancelled() || token != version) return;
                 try {
-                    differences.setText(get()); differences.setCaretPosition(0);
+                    ReDebugBundle.content(differences, get()); differences.setCaretPosition(0);
                 } catch (Exception failure) { loadFailure(failure); }
             }
         };

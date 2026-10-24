@@ -104,6 +104,28 @@ final class RecorderTest {
     }
 
     @Test
+    void idleJdbcSkipsValuesButRetainsPreexistingSqlParametersAndClear() throws Exception {
+        Recorder.initialize(AgentConfig.parse("output64=" + encode(temporaryDirectory.toString()) + ";redactJdbcParameters=false"));
+        CharSequence poison = new CharSequence() {
+            public int length() { throw new AssertionError("idle value inspected"); }
+            public char charAt(int index) { throw new AssertionError(); }
+            public CharSequence subSequence(int start, int end) { throw new AssertionError(); }
+            public String toString() { throw new AssertionError("idle value serialized"); }
+        };
+        Object statement = new Object();
+        JdbcCapture.prepared(statement, "select ?"); JdbcCapture.parameter(statement, 1, "old");
+        JdbcCapture.executed(statement, "executeQuery", null, poison, null);
+        JdbcCapture.resultValue(statement, "column", poison);
+        JdbcCapture.clearParameters(statement); JdbcCapture.parameter(statement, 1, "current");
+        assertTrue(Recorder.armNext());
+        Recorder.RequestScope scope = Recorder.begin(RequestCapture.wrap(new FakeRequest(), 1024));
+        JdbcCapture.executed(statement, "executeQuery", null, true, null);
+        Recorder.finish(scope, new FakeResponse(), null); InstrumentationProbeSupport.awaitPublication();
+        String interactions = readText(onlyRecording().resolve("interactions.jsonl"));
+        assertTrue(interactions.contains("select ?")); assertTrue(interactions.contains("current")); assertFalse(interactions.contains("old"));
+    }
+
+    @Test
     void keepsAsyncChildLinkedAndPersistsAfterItCompletes() throws Exception {
         Recorder.initialize(AgentConfig.parse("output64=" + encode(temporaryDirectory.toString())));
         assertTrue(Recorder.armNext());

@@ -11,6 +11,7 @@ class ControlServerTest {
     @Test void reportsBindingFailureAndEnforcesAuthenticatedFilters() throws Exception {
         AgentConfig config = AgentConfig.parse("port=0;token=test-secret;output64=" + java.util.Base64.getUrlEncoder().withoutPadding()
             .encodeToString(output.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        config.runName = "Orders"; config.moduleName = "orders-module"; config.mainClass = "example.OrdersApplication";
         Recorder.initialize(config);
         HttpServer server = ControlServer.start(config);
         assertNotNull(server);
@@ -24,6 +25,7 @@ class ControlServerTest {
             assertTrue(json.contains("\"protocolVersion\":1"));
             assertTrue(json.contains("\"processId\":"));
             assertTrue(json.contains("\"agentVersion\":"));
+            assertTrue(json.contains("orders-module")); assertTrue(json.contains("example.OrdersApplication"));
             assertFalse(json.contains("test-secret"));
             java.util.Properties endpoint = new java.util.Properties();
             try (java.io.InputStream input = java.nio.file.Files.newInputStream(output.resolve(".agents").resolve(config.instanceId + ".properties"))) {

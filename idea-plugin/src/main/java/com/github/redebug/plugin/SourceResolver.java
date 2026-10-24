@@ -54,7 +54,7 @@ final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
             attributes.setEffectType(com.intellij.openapi.editor.markup.EffectType.BOXED);
             historicalMarker = editor.getMarkupModel().addLineHighlighter(line - 1,
                 com.intellij.openapi.editor.markup.HighlighterLayer.ADDITIONAL_SYNTAX, attributes);
-            historicalMarker.setErrorStripeTooltip("ReDebug historical position · read-only · source version unverified");
+            historicalMarker.setErrorStripeTooltip(ReDebugBundle.message("ReDebug historical position · read-only · source version unverified"));
         }
         return resolved.message();
     }

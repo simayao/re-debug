@@ -22,12 +22,12 @@ final class HistoryXValue extends XValue {
         String type = null;
         String summary;
         boolean children = false;
-        if (value == null) summary = "[not captured]";
+        if (value == null) summary = ReDebugBundle.message("[not captured]");
         else if (value.isJsonNull() || value.isJsonPrimitive()) summary = value.toString();
-        else if (value.isJsonArray()) { summary = "size = " + value.getAsJsonArray().size(); children = true; }
+        else if (value.isJsonArray()) { summary = ReDebugBundle.message("size = %s", value.getAsJsonArray().size()); children = true; }
         else {
             JsonObject object = value.getAsJsonObject();
-            if (FrozenValue.reference(value)) summary = "→ object #" + object.get("ref");
+            if (FrozenValue.reference(value)) summary = ReDebugBundle.message("→ object #%s", object.get("ref"));
             else {
                 type = object.has("type") && object.get("type").isJsonPrimitive() ? object.get("type").getAsString() : "object";
                 summary = object.has("objectId") ? "#" + object.get("objectId") : "{…}";
@@ -39,7 +39,7 @@ final class HistoryXValue extends XValue {
     }
     @Override public void computeChildren(XCompositeNode node) {
         if (node.isObsolete() || !current.getAsBoolean()) return;
-        if (depth >= 32) { node.setErrorMessage("Viewer depth limit"); return; }
+        if (depth >= 32) { node.setErrorMessage(ReDebugBundle.message("Viewer depth limit")); return; }
         page(node, FrozenValue.children(value), 0);
     }
 

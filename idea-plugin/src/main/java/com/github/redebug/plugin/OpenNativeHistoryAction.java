@@ -8,6 +8,10 @@ import com.intellij.openapi.wm.ToolWindowManager;
 /** Also exposes history opening through IDEA's Tools menu and Find Action. */
 public final class OpenNativeHistoryAction extends DumbAwareAction {
     static final String CALLBACK = "redebug.openNativeHistory";
+    @Override public void update(AnActionEvent event) {
+        event.getPresentation().setText(ReDebugBundle.message("Open ReDebug History in IDEA Debugger"));
+        event.getPresentation().setDescription(ReDebugBundle.message("Open the selected recorded snapshot in the native read-only debugger"));
+    }
     @Override public void actionPerformed(AnActionEvent event) {
         if (event.getProject() == null) return;
         ToolWindow window = ToolWindowManager.getInstance(event.getProject()).getToolWindow("ReDebug");

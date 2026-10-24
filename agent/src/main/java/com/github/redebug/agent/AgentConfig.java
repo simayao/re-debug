@@ -21,10 +21,14 @@ final class AgentConfig {
     final long maxRecordingBytes;
     final long asyncWaitMillis;
     final int maxAsyncTasks;
+    List<String> excludePrefixes = Collections.emptyList();
     byte[] sourceIndex = new byte[0];
     String runName = "Java application";
+    String mainClass = "", moduleName = "";
     final String instanceId = java.util.UUID.randomUUID().toString();
     RedactionPolicy redaction = new RedactionPolicy("");
+    boolean diagnostics;
+    boolean lazyInstrumentation;
     boolean redactJdbcParameters = true;
 
     private AgentConfig(Path outputDirectory, int controlPort, String token,
@@ -46,10 +50,11 @@ final class AgentConfig {
         String defaultOutput = Paths.get(System.getProperty("user.home"), ".redebug", "recordings").toString();
         String output = defaultOutput;
         String token = java.util.UUID.randomUUID().toString();
-        String includes = "";
+        String includes = "", excludes = "";
         String sourceIndex = "";
-        String runName = "Java application";
+        String runName = "Java application", mainClass = "", moduleName = "";
         String redactedFields = "";
+        boolean diagnostics = false, lazyInstrumentation = false;
         boolean redactJdbcParameters = true;
         int port = 63343;
         int maxBody = 1024 * 1024;
@@ -69,10 +74,15 @@ final class AgentConfig {
                     if ("output64".equals(key)) output = decode(value);
                     else if ("token".equals(key)) token = value;
                     else if ("include64".equals(key)) includes = decode(value);
+                    else if ("exclude64".equals(key)) excludes = decode(value);
                     else if ("sourceIndex64".equals(key)) sourceIndex = decode(value);
                     else if ("runName64".equals(key)) runName = decode(value);
+                    else if ("mainClass64".equals(key)) mainClass = decode(value);
+                    else if ("moduleName64".equals(key)) moduleName = decode(value);
                     else if ("redactedFields64".equals(key)) redactedFields = decode(value);
                     else if ("redactJdbcParameters".equals(key)) redactJdbcParameters = Boolean.parseBoolean(value);
+                    else if ("startupMode".equals(key)) lazyInstrumentation = "lazy".equalsIgnoreCase(value);
+                    else if ("diagnostics".equals(key)) diagnostics = Boolean.parseBoolean(value);
                     else if ("port".equals(key)) port = Integer.parseInt(value);
                     else if ("maxBodyBytes".equals(key)) maxBody = Integer.parseInt(value);
                     else if ("maxEvents".equals(key)) maxEvents = Integer.parseInt(value);
@@ -103,7 +113,15 @@ final class AgentConfig {
                 if (java.nio.file.Files.size(path) <= 64 * 1024) config.sourceIndex = java.nio.file.Files.readAllBytes(path);
             } catch (java.io.IOException unavailable) { System.err.println("[ReDebug] Launch source fingerprints unavailable"); }
         }
-        config.runName = runName;
+        List<String> excluded = new ArrayList<>();
+        for (String prefix : excludes.split(",")) {
+            String normalized = prefix.trim().replaceAll("\\.+$", "");
+            if (!normalized.isEmpty()) excluded.add(normalized);
+        }
+        config.excludePrefixes = Collections.unmodifiableList(excluded);
+        config.lazyInstrumentation = lazyInstrumentation;
+        config.diagnostics = diagnostics;
+        config.runName = runName; config.mainClass = mainClass; config.moduleName = moduleName;
         config.redaction = new RedactionPolicy(redactedFields); config.redactJdbcParameters = redactJdbcParameters;
         return config;
     }
@@ -125,6 +143,7 @@ final class AgentConfig {
             || name.startsWith("com.fasterxml.") || name.startsWith("com.zaxxer.")
             || name.startsWith("io.netty.") || name.startsWith("kotlin.")
             || name.startsWith("reactor.") || name.startsWith("org.jetbrains.")) return false;
+        for (String prefix : excludePrefixes) if (name.startsWith(prefix + ".")) return false;
         for (String prefix : includePrefixes) if (name.startsWith(prefix + ".")) return true;
         return false;
     }

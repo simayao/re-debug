@@ -4,6 +4,15 @@ package com.github.redebug.agent;
 public final class InstrumentationProbeSupport {
     private InstrumentationProbeSupport() {}
 
+    public static void prepare() throws InterruptedException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+        while (!InstrumentationPreparation.prepare()) {
+            if (InstrumentationPreparation.phase().equals("failed")) throw new AssertionError(InstrumentationPreparation.error());
+            if (!Recorder.status().equals("idle")) throw new AssertionError("preparation armed too early");
+            if (System.nanoTime() > deadline) throw new AssertionError("preparation timed out");
+            Thread.sleep(10);
+        }
+    }
     public static Recorder.RequestScope begin() {
         if (!Recorder.armNext()) throw new AssertionError("cannot arm recorder");
         return Recorder.begin(RequestCapture.wrap(new RecorderTest.FakeRequest(), 1024));

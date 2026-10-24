@@ -85,7 +85,7 @@ final class CallGraphCanvas extends JPanel {
                 for (int i = node.children.size() - 1; i >= 0; i--) pending.push(new long[]{node.children.get(i), item[1] + 1});
             }
         }
-        setToolTipText(trace.calls.size() > 2000 ? "Graph limited to 2000 calls; use the history timeline for all snapshots" : null);
+        ReDebugBundle.tooltip(this, trace.calls.size() > 2000 ? "Graph limited to 2000 calls; use the history timeline for all snapshots" : null);
         setPreferredSize(new Dimension(900, Math.max(500, bounds.size() * 82 + 80)));
         revalidate(); repaint();
     }

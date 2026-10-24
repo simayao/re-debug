@@ -18,6 +18,7 @@ final class ControlServer {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", config.controlPort), 0);
             server.createContext("/status", new Handler(config, "status"));
             server.createContext("/arm", new Handler(config, "arm"));
+            server.createContext("/prepare", new Handler(config, "prepare"));
             server.createContext("/disarm", new Handler(config, "disarm"));
             server.setExecutor(Executors.newSingleThreadExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "redebug-control");
@@ -42,6 +43,7 @@ final class ControlServer {
             endpoint.setProperty("port", Integer.toString(port));
             endpoint.setProperty("pid", processId()); endpoint.setProperty("instance", config.instanceId);
             endpoint.setProperty("name", config.runName);
+            endpoint.setProperty("mainClass", config.mainClass); endpoint.setProperty("module", config.moduleName);
             java.nio.file.Path temporary = java.nio.file.Files.createTempFile(directory, ".endpoint-", ".tmp");
             try (OutputStream output = java.nio.file.Files.newOutputStream(temporary)) { endpoint.store(output, "ReDebug local endpoint (no credentials)"); }
             try { java.nio.file.Files.move(temporary, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE); }
@@ -54,7 +56,7 @@ final class ControlServer {
         }
     }
 
-    private static String processId() {
+    static String processId() {
         return java.lang.management.ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
     }
 
@@ -83,7 +85,10 @@ final class ControlServer {
                 return;
             }
 
-            if ("arm".equals(action)) {
+            if ("prepare".equals(action)) {
+                InstrumentationPreparation.prepare();
+            } else if ("arm".equals(action)) {
+                if (!InstrumentationPreparation.prepare()) { respond(exchange, 409, statusJson()); return; }
                 RequestFilter filter;
                 try {
                     filter = new RequestFilter(exchange.getRequestHeaders().getFirst("X-ReDebug-Method"),
@@ -108,9 +113,11 @@ final class ControlServer {
             return "{\"protocolVersion\":1,\"processId\":\""
                 + escape(processId()) + "\",\"instanceId\":\"" + config.instanceId
                 + "\",\"agentVersion\":\"" + escape(ReDebugAgent.version())
-                + "\",\"capabilities\":[\"requestFilter\",\"correlatedReplay\"],\"state\":\"" + Recorder.status() + "\",\"lastRecording\":\""
+                + "\",\"serviceName\":\"" + escape(config.runName)
+                + "\",\"mainClass\":\"" + escape(config.mainClass) + "\",\"module\":\"" + escape(config.moduleName)
+                + "\",\"capabilities\":[\"requestFilter\",\"correlatedReplay\",\"prepareInstrumentation\"],\"state\":\"" + InstrumentationPreparation.state(Recorder.status()) + "\",\"lastRecording\":\""
                 + escape(Recorder.lastRecording()) + "\",\"pendingAsync\":" + Recorder.pendingAsync()
-                + ",\"lastError\":\"" + escape(Recorder.lastError()) + "\"}";
+                + ",\"lastError\":\"" + escape(InstrumentationPreparation.error().isEmpty() ? (Recorder.lastError().isEmpty() ? PerformanceDiagnostics.error() : Recorder.lastError()) : InstrumentationPreparation.error()) + "\",\"instrumentation\":" + PerformanceDiagnostics.json() + ",\"preparation\":" + InstrumentationPreparation.json() + "}";
         }
 
         private static String escape(String value) {

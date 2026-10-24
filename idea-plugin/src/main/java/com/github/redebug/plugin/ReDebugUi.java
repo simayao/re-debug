@@ -8,10 +8,11 @@ final class ReDebugUi {
     private ReDebugUi() {}
 
     static JLabel hint(String text) {
-        JLabel label = new JLabel(text) {
+        JLabel label = new JLabel() {
             @Override public void updateUI() { super.updateUI(); setForeground(mutedForeground()); }
         };
-        label.setToolTipText(text);
+        ReDebugBundle.text(label, text);
+        ReDebugBundle.tooltip(label, text);
         return label;
     }
 
@@ -24,9 +25,9 @@ final class ReDebugUi {
     }
 
     static JLabel label(String text, JComponent field) {
-        JLabel label = new JLabel(text);
+        JLabel label = ReDebugBundle.label(text);
         label.setLabelFor(field);
-        field.getAccessibleContext().setAccessibleName(text);
+        ReDebugBundle.accessible(field, text);
         return label;
     }
 
@@ -59,7 +60,7 @@ final class ReDebugUi {
 
     static JPanel section(String title, JComponent content) {
         JPanel panel = new JPanel(new BorderLayout(0, 6));
-        JLabel heading = new JLabel(title);
+        JLabel heading = ReDebugBundle.label(title);
         heading.setFont(heading.getFont().deriveFont(Font.BOLD));
         heading.setBorder(BorderFactory.createEmptyBorder(4, 6, 0, 6));
         panel.add(heading, BorderLayout.NORTH);
@@ -84,7 +85,7 @@ final class ReDebugUi {
     }
 
     static JToggleButton disclosure(String title, JComponent content, JComponent owner) {
-        JToggleButton button = new JToggleButton(title);
+        JToggleButton button = ReDebugBundle.toggle(title);
         content.setVisible(false);
         button.addActionListener(event -> {
             content.setVisible(button.isSelected());
@@ -94,15 +95,15 @@ final class ReDebugUi {
     }
 
     static void scope(JComboBox<HistorySession.Scope> combo) {
-        combo.setToolTipText("Navigate the entire request, current thread, or current invocation");
-        combo.getAccessibleContext().setAccessibleName("Navigation scope");
+        ReDebugBundle.tooltip(combo, "Navigate the entire request, current thread, or current invocation");
+        ReDebugBundle.accessible(combo, "Navigation scope");
         combo.setRenderer(new DefaultListCellRenderer() {
             @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focus) {
                 super.getListCellRendererComponent(list, value, index, selected, focus);
                 if (value instanceof HistorySession.Scope scope) setText(switch (scope) {
-                    case REQUEST -> "Request";
-                    case THREAD -> "Thread";
-                    case CALL -> "Invocation";
+                    case REQUEST -> ReDebugBundle.message("Request");
+                    case THREAD -> ReDebugBundle.message("Thread");
+                    case CALL -> ReDebugBundle.message("Invocation");
                 });
                 return this;
             }
