@@ -12,6 +12,8 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 
 ## 当前能力
 
+- Controller 方法左侧提供 HTTP 调用按钮，可编辑请求直接发送，或通过已运行服务的 Agent 调用并记录；无需 IDEA 启动目标服务。详见[接口直接调用](docs/controller-http-invocation.zh-CN.md)。
+
 - 界面默认中文，可在 ReDebug 顶部切换为 English；切换立即生效并记住选择，详见[界面语言说明](docs/ui-language.zh-CN.md)。
 - 插件兼容范围从 IntelliJ IDEA 2023.1 开始，`since-build=231`。
 - 以 IntelliJ IDEA 2023.1.5 作为最老编译基线。
@@ -19,7 +21,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 - 自动向 IDEA 的 Java Run/Debug Configuration 注入 `-javaagent`。
 - 支持 Spring Boot 2 的 `javax.servlet`。
 - 支持 Spring Boot 3/4 的 `jakarta.servlet`。
-- 点击一次后仅录制下一次进入 Spring MVC 的请求。
+- 支持单次录制，以及“开始连续录制 / 停止录制”；连续模式为并发 Spring MVC 请求独立生成录制、调用栈和变量快照。
 - 记录应用方法的 `CALL_START`、`CALL_END`、`CALL_THROW` 事件和稳定调用 ID。
 - 按源码行记录当时可见的参数、局部变量和受限对象快照；对象值在采集时冻结，后续修改不会改变历史帧。
 - 在 `History` 中以调用图、历史调用栈、请求级帧时间轴和变量树浏览离线记录。
@@ -27,6 +29,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 - 原生会话的 `History navigation` 页支持快照 ID 跳转、前后浏览、范围与筛选；父栈层显示其最近采集值的来源。
 - 按快照 ID 直接跳转，按整个请求、当前线程或当前调用前后浏览，并按类/方法、源码行筛选。
 - 点击父栈层查看它最近一次已采集的变量，显示来源快照及时间差；跨线程祖先标为异步来源。
+- 异常结束的调用栈帧显示红色错误图标和“异常退出”标记；时间线突出显示异常退出前的最后快照，并提供异常详情。已有异常事件的旧录制重新打开即可生效。
 - 打开、刷新和阅读历史记录不访问 Agent 或业务服务，应用停止后仍可使用。
 - 记录方法调用深度、线程、方法描述符、耗时和异常信息。
 - 可选记录每次方法进入时的完整 JVM 调用栈。
@@ -34,6 +37,9 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 - 支持回放到原始地址或指定的新 Base URL。
 - 支持“录制并回放”，用于在 IDEA Debug 模式下命中断点。
 - 录制文件采用临时目录写入后原子重命名，避免 IDEA 读取到半成品。
+- 工具窗口提供首次使用引导，可直接跳到采集设置、在线操作或本地录制列表。
+- 可选传播 W3C `traceparent` 并将下游 HTTP 调用关联到上游录制；默认关闭，支持范围和限制见[交付说明](docs/recording-optimization-delivery.zh-CN.md)。
+- 支持 OSF 3.3 HTTP 客户端追踪传播与独立 OSF Servlet 请求采集，详见[OSF 跨服务录制](docs/osf-cross-service.zh-CN.md)。
 
 ## 支持范围
 
@@ -74,7 +80,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 3. 选择：
 
    ```text
-   idea-plugin/build/distributions/idea-plugin-0.5.1-SNAPSHOT.zip
+   idea-plugin/build/distributions/idea-plugin-0.6.0-SNAPSHOT.zip
    ```
 
 4. 重启 IDEA。
@@ -132,8 +138,8 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 ### 构建产物
 
 ```text
-agent/build/libs/redebug-agent-0.5.1-SNAPSHOT-all.jar
-idea-plugin/build/distributions/idea-plugin-0.5.1-SNAPSHOT.zip
+agent/build/libs/redebug-agent-0.6.0-SNAPSHOT-all.jar
+idea-plugin/build/distributions/idea-plugin-0.6.0-SNAPSHOT.zip
 ```
 
 通常只需要安装插件 ZIP。插件包中已经包含 `redebug-agent.jar`，不需要单独
@@ -279,7 +285,7 @@ redebug-recordings/<时间戳-id>/
 - 只读浏览不求值、不调用 getter 或业务方法；变量展开只解析录制 JSON。
 - 源码使用当前项目版本定位，历史位置以独立标记显示，无法证明与录制版本一致。
 - v1 记录只能查看调用轨迹；截断、损坏和缺失数据会在浏览区提示。
-- 调用图最多绘制 2000 个调用；所有已加载快照仍可通过时间轴和 ID 跳转阅读。
+- 调用图在后台布局全部调用，按可见区域绘制；历史时间轴和 ID 跳转仍可使用。
 - 时间轴快捷键：`Alt+Left/Right` 前后帧、`Alt+Home/End` 首末帧、`Alt+Backspace` 返回、`Alt+G` 定位 ID 输入框。
 
 ## 已知限制
@@ -289,7 +295,7 @@ redebug-recordings/<时间戳-id>/
 - 原始 Thread、定时任务、CompletableFuture 后续阶段和 Reactor 上下文传播尚未覆盖，不能由上述支持范围推断任意异步路径都可录制。
 - 请求结束后默认最多等待异步任务 30 秒；未完成任务会使记录以 `asyncTimeout` 原因截断发布。录制超时不会中断业务任务，迟到事件不再进入历史记录。
 - 单个录制默认最多跟踪 1024 个未结算异步任务，超出部分正常执行，但不追加跟踪令牌，并标记 `maxAsyncTasks`。手工加载 Agent 可用 `asyncWaitMillis` 和 `maxAsyncTasks` 调整。
-- 正在等待异步任务或写盘时不能录制另一请求。执行前取消可立即结算；正在执行的任务即使 Future 已取消，仍须实际结束或达到等待期限。
+- 单次模式等待异步任务或写盘时不能再次启动录制；连续模式允许其他请求独立录制。执行前取消可立即结算；正在执行的任务即使 Future 已取消，仍须实际结束或达到等待期限。
 - 请求体只有在应用或框架实际读取时才能被捕获。
 - 请求体默认最多保存 1 MiB。
 - 单次请求默认最多记录 200,000 个方法事件。
@@ -330,7 +336,7 @@ redebug-recordings/<时间戳-id>/
 
 在 `Settings → Connection & filters` 保持 `Automatic control port` 启用，重新从 IDEA 启动各个 Spring Boot 配置。
 在 `Online operations` 中同时查看服务名、模块、PID、控制端口、启动类和录制状态；支持多选后录制或取消等待，也可使用 `Record all services` / `Disarm all services`。
-在线页可见时每 5 秒刷新，离开在线页即停止轮询。每个进程仅录制下一次匹配请求，不会自动持续录制所有流量。
+在线页可见时每 5 秒刷新，离开在线页即停止轮询。“录制下一个请求”和“录制所有服务”仍是单次模式；选择一个或多个服务后点击“开始连续录制”可持续采集匹配请求，点击“停止录制”停止接收新请求并等待已有录制完成。
 录制列表、搜索及请求详情展示来源服务，旧记录显示 `Unknown service`。完整使用和验收见 [多服务监听说明](docs/multi-service-monitoring.zh-CN.md)。
 
 
@@ -339,3 +345,19 @@ redebug-recordings/<时间戳-id>/
 业务增强合并为单次 ASM 管线，并新增源码指纹缓存、启动配置/模块覆盖与可选轻量启动。大型项目可在 Settings → Capture 将 Startup instrumentation 设为 `lazy`，在首次录制前自动完成增强准备。默认 `eager` 保留立即增强行为。
 
 性能数据、使用方式与验收边界见 [启动性能优化交付](docs/startup-performance-delivery.zh-CN.md)。
+
+
+## 连续录制与并发请求（0.6）
+
+在 `Online operations` 选择一个或多个服务，点击“开始连续录制”；停止时点击“停止录制”。停止后正在执行、等待异步任务或排队写盘的录制继续完成。每个匹配请求保存一份独立历史，可在“刷新本地录制”后查看。
+
+`Settings → Capture → 并发录制上限` 默认 64（1–1024），包括采集、异步等待及待写盘的录制；满额时默认最多等待 5000 ms，超时放行业务请求但不录制并计数；可在“录制限制”选择满额跳过或设置 0 无限等待。等待可能增加业务延迟；等待线程被中断会计入状态中的“等待中断”。写盘失败会显示错误并停止接收新录制。新版本需重启目标 JVM 加载更新后的 Agent。
+
+使用、容量边界和验证证据见[连续录制说明](docs/continuous-recording.zh-CN.md)。
+
+
+## 录制资源与历史分析优化
+
+设置中的“录制限制”支持容量策略、512 MiB 默认总缓冲预算、256 MiB 最小剩余磁盘空间，以及默认关闭的自动保留策略。支持收藏保护、批量删除预览、快照索引、后台调用图布局、方法筛选与行抽样。分析页提供最慢调用、异常路径及两份录制对比；已有追踪 ID 可用于筛选跨服务录制，诊断导出仅包含白名单状态指标。
+
+使用、配置默认值与验收边界见[优化执行与交付](docs/recording-optimization-delivery.zh-CN.md)。

@@ -6,6 +6,7 @@ import java.util.List;
 
 /** Navigation and diagnostics only; Frames and Variables are supplied by the native debugger. */
 final class HistoryNavigationPanel extends JPanel {
+    private HistoryIndex frameIndex;
     private final HistoryDebugProcess process;
     private final JLabel position = new JLabel();
     private final JTextField id = new JTextField(8), filter = new JTextField(16), line = new JTextField(4);
@@ -68,6 +69,10 @@ final class HistoryNavigationPanel extends JPanel {
                 JLabel label = (JLabel) super.getListCellRendererComponent(list, value, row, selected, focus);
                 FrameSnapshot frame = (FrameSnapshot) value;
                 ReDebugBundle.raw(label, "#" + frame.snapshotId + " · call #" + frame.callId + " · " + frame + " · +" + frame.offsetNanos + " ns");
+                boolean failure = ExceptionFramePresentation.isExceptionFrame(frameIndex, frame);
+                if (failure) ReDebugBundle.raw(label, "[" + ReDebugBundle.message("Exception exit · last captured state") + "] " + label.getText());
+                ExceptionFramePresentation.decorate(label, failure, selected,
+                    frameIndex == null ? null : frameIndex.trace.calls.get(frame.callId));
                 return label;
             }
         });
@@ -84,9 +89,10 @@ final class HistoryNavigationPanel extends JPanel {
     }
     void refresh(HistoryView view) {
         if (differenceTask != null) { differenceTask.cancel(true); differenceTask = null; }
-        if (view == null) { ReDebugBundle.text(position, "History session stopped"); ReDebugBundle.raw(differences, ""); snapshots.setModel(new DefaultListModel<>()); displayed = List.of(); return; }
+        if (view == null) { frameIndex = null; ReDebugBundle.text(position, "History session stopped"); ReDebugBundle.raw(differences, ""); snapshots.setModel(new DefaultListModel<>()); displayed = List.of(); return; }
         HistorySession history = process.controller().copy();
         if (history == null) return;
+        frameIndex = history.index;
         updating = true;
         try {
             ReDebugBundle.text(differences, "Loading captured differences…");

@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class BoundedRecordingWriterTest {
     @Test void fullQueueRejectsWithoutRunningOnCallerAndShutdownDrainsAcceptedJobs() throws Exception {
-        BoundedRecordingWriter writer = new BoundedRecordingWriter();
+        BoundedRecordingWriter writer = new BoundedRecordingWriter(1);
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
         AtomicInteger calls = new AtomicInteger();
         try {

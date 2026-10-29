@@ -157,6 +157,7 @@ final class RecorderBudgetTest {
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         }));
         assertTrue(entered.await(2, TimeUnit.SECONDS));
+        for (int i = 0; i < 1023; i++) assertTrue(Recorder.WRITER.submit(() -> {}));
         assertTrue(Recorder.WRITER.submit(drained::countDown));
         Recorder.RequestScope request = begin("");
         String previous = Recorder.lastRecording();

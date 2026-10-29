@@ -71,6 +71,15 @@ final class RecordingRepository {
         Map<Long, List<FrameSnapshot>> frames = new LinkedHashMap<>();
         Set<Long> ids = new HashSet<>();
         SnapshotVariables.Cache cache = new SnapshotVariables.Cache(directory.resolve("snapshots.jsonl"));
+        byte[] sourceDigest = null;
+        try { sourceDigest = SnapshotIndexCache.fingerprint(directory.resolve("snapshots.jsonl")); }
+        catch (IOException unavailable) { /* Normal parser reports missing data. */ }
+        Map<Long, List<FrameSnapshot>> cached = sourceDigest == null ? null : SnapshotIndexCache.load(directory, sourceDigest, cache);
+        if (cached != null) {
+            ((PagedFrames) cached).validateReferences(calls, diagnostics);
+            return new RequestTrace(directory, 2, calls, cached, diagnostics);
+        }
+        int diagnosticsBefore = diagnostics.size();
         readSnapshotLines(directory.resolve("snapshots.jsonl"), diagnostics, (json, offset, row) -> {
             long callId = number(json, "callId", 0);
             long snapshotId = number(json, "snapshotId", 0);
@@ -91,6 +100,11 @@ final class RecordingRepository {
             for (Long id : stack) if (!calls.containsKey(id)) diagnostics.add("Snapshot #" + snapshotId + " has missing stack call #" + id);
             frames.computeIfAbsent(callId, ignored -> new ArrayList<>()).add(frame);
         });
+        if (sourceDigest != null && diagnostics.size() == diagnosticsBefore) {
+            SnapshotIndexCache.save(directory, sourceDigest, frames);
+            Map<Long, List<FrameSnapshot>> paged = SnapshotIndexCache.load(directory, sourceDigest, cache);
+            if (paged != null) return new RequestTrace(directory, 2, calls, paged, diagnostics);
+        }
         return new RequestTrace(directory, 2, calls, frames, diagnostics);
     }
 

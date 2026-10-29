@@ -94,6 +94,16 @@ public final class RecorderSettings implements PersistentStateComponent<Recorder
         public long maxRecordingBytes = 256L * 1024L * 1024L;
         public long asyncWaitMillis = 30_000L;
         public int maxAsyncTasks = 1024;
+        public int maxConcurrentRecordings = 64;
+        public String admissionPolicy = "wait";
+        public long admissionWaitMillis = 5000;
+        public long maxBufferedBytes = 512L * 1024 * 1024;
+        public long minFreeDiskBytes = 256L * 1024 * 1024;
+        public int retentionDays, retentionCount;
+        public long retentionBytes;
+        public boolean propagateHttpTrace;
+        public String captureMode = "lines", includeMethods = "", excludeMethods = "";
+        public int lineSnapshotInterval = 1;
         public String token = UUID.randomUUID().toString();
     }
 }

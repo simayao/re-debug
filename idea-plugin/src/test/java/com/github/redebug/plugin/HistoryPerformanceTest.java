@@ -33,8 +33,14 @@ public class HistoryPerformanceTest {
                 panel[0].jump(150001); assertEquals(150001, panel[0].session().cursor().snapshotId);
                 panel[0].first(); panel[0].last();
                 CallGraphCanvas graph = new CallGraphCanvas(); graph.setTrace(panel[0].session().index.trace);
-                assertTrue(graph.getToolTipText().contains("2000"));
+                assertNull(graph.getToolTipText()); graph.close();
             });
+            long warmStart = System.nanoTime();
+            HistoryIndex warm = new HistoryIndex(new RecordingRepository().open(p));
+            long warmNanos = System.nanoTime() - warmStart;
+            assertEquals(190000, warm.all.size());
+            assertEquals(140000, warm.get(150001).variables.get(0).value.getAsInt());
+            System.out.printf("HISTORY_INDEX_PERF: coldViewerMs=%.1f warmRepositoryAndIndexMs=%.1f%n", loadedNanos / 1_000_000d, warmNanos / 1_000_000d);
             System.out.printf("HISTORY_PERF: events=200000 snapshots=190000 loadMs=%.1f inputMiB=%.1f heapUsedMiB=%.1f heapMaxMiB=%.1f%n",
                 loadedNanos / 1_000_000d, (Files.size(p.resolve("calls.jsonl")) + Files.size(p.resolve("snapshots.jsonl"))) / 1048576d,
                 java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed() / 1048576d,

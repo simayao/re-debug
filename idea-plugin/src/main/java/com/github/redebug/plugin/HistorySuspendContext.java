@@ -77,6 +77,11 @@ final class HistorySuspendContext extends XSuspendContext {
         }
         @Override public Object getEqualityObject() { return List.of(recording, layer.identity().callId); }
         @Override public void customizePresentation(ColoredTextContainer component) {
+            if (layer.identity().call != null && layer.identity().call.failed) {
+                component.setIcon(com.intellij.icons.AllIcons.General.Error);
+                component.append("[" + ReDebugBundle.message("Exception exit") + "] ",
+                    new SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, com.intellij.ui.JBColor.RED));
+            }
             component.append(layer.identity().toString(), SimpleTextAttributes.REGULAR_ATTRIBUTES);
             component.append(" · " + layer.provenance(view.cursor()), SimpleTextAttributes.GRAYED_ATTRIBUTES);
         }
@@ -93,6 +98,11 @@ final class HistorySuspendContext extends XSuspendContext {
                     metadata.add("Time cursor", text("#" + view.cursor().snapshotId));
                     metadata.add("Variable source", text(layer.provenance(view.cursor())));
                     metadata.add("Relationship", text(layer.identity().kind));
+                    if (layer.identity().call != null && layer.identity().call.failed) {
+                        metadata.add(ReDebugBundle.message("Recorded exception"), text(ExceptionFramePresentation.details(layer.identity().call)));
+                        metadata.add(ReDebugBundle.message("Exception snapshot note"), text(ReDebugBundle.message(
+                            "Captured variables may precede the exception; the exact throw line is not recorded.")));
+                    }
                     metadata.add("Source", text("Launch fingerprint checked when available; compiled version unverified"));
                     metadata.add("Source resolution", text(location.message()));
                     if (!view.diagnostics().isEmpty()) metadata.add("Recording diagnostics", text(String.join("; ", view.diagnostics())));

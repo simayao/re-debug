@@ -36,7 +36,7 @@ final class RecordingListCellRenderer extends JPanel implements ListCellRenderer
             String parsed = URI.create(path).getRawPath();
             if (parsed != null && !parsed.isEmpty()) path = parsed;
         } catch (IllegalArgumentException ignored) { /* Preserve malformed historical URLs as text. */ }
-        request.setText(value.method() + "  " + path);
+        request.setText((value.pinned ? "★ " : "") + value.method() + "  " + path);
         String started = value.metadata.getProperty("started.at", value.directory.getFileName().toString());
         time.setText((value.metadata.getProperty("service.name") == null ? ReDebugBundle.message("Unknown service") : value.serviceName()) + " · " + started.replace('T', ' ') + duration(value));
         response.setText(value.metadata.getProperty("response.status", "—"));

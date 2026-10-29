@@ -23,10 +23,12 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     private final JTree variables = new JTree(VariableTree.model(List.of()));
     private final JLabel banner = ReDebugUi.hint("Read-only history · Recorded data");
     private final JLabel position = ReDebugBundle.label("Select a recording");
+    private final JLabel exception = new JLabel();
     private final JLabel provenance = ReDebugBundle.label("Variables not captured");
     private final JLabel navigation = ReDebugBundle.label("Source is resolved against the current checkout; version is unverified.");
     private final JTextArea diagnostics = new JTextArea(2, 50);
     private final JScrollPane diagnosticsScroll = ReDebugUi.scroll(diagnostics);
+    private final VariableTimelinePanel variableTimeline = new VariableTimelinePanel(this::jump);
     private final JTextArea differences = new JTextArea();
     private final JTabbedPane timeline = new JTabbedPane();
     private final JTextField jumpId = new JTextField(8);
@@ -74,6 +76,9 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         button(debugging, "Step out", () -> transform(HistorySession::stepOut));
         button(debugging, "Next exception", () -> transform(HistorySession::nextException));
         debugging.add(ReDebugUi.label("Variable", variable)); debugging.add(variable);
+        button(debugging, "Variable timeline", () -> {
+            if (session != null) { variableTimeline.open(session.copy(), variable.getText()); timeline.setSelectedIndex(2); }
+        });
         button(debugging, "Next change", () -> { String name = variable.getText(); transform(copy -> copy.nextChange(name)); });
         button(debugging, "Captured differences", this::showDifferences);
         JPanel extra = ReDebugUi.stack();
@@ -87,6 +92,9 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         position.setBorder(BorderFactory.createEmptyBorder(3, 6, 5, 6));
         position.addPropertyChangeListener("text", event -> position.setToolTipText(position.getText()));
         heading.add(position);
+        exception.setBorder(BorderFactory.createEmptyBorder(4, 6, 6, 6));
+        exception.setVisible(false);
+        heading.add(exception);
         add(heading, BorderLayout.NORTH);
         setMinimumSize(new Dimension(220, 180));
         frames.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
@@ -100,10 +108,24 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
                 ReDebugBundle.raw(label, "#" + frame.snapshotId + " · +" + String.format("%.3f", frame.offsetNanos / 1_000_000d)
                     + " ms · " + (call == null ? "[missing call #" + frame.callId + "]" : call.threadLabel() + " · " + call.label())
                     + " · " + frame);
+                boolean failure = session != null && ExceptionFramePresentation.isExceptionFrame(session.index, frame);
+                if (failure) ReDebugBundle.raw(label, "[" + ReDebugBundle.message("Exception exit · last captured state") + "] " + label.getText());
+                ExceptionFramePresentation.decorate(label, failure, selected, call);
                 return label;
             }
         });
         // Avoid measuring every row in a large recording on the event thread.
+        stack.setCellRenderer(new DefaultListCellRenderer() {
+            @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                                                                    boolean selected, boolean focus) {
+                JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, selected, focus);
+                HistoryIndex.StackLayer layer = (HistoryIndex.StackLayer) value;
+                boolean failure = layer.call != null && layer.call.failed;
+                if (failure) ReDebugBundle.raw(label, "[" + ReDebugBundle.message("Exception exit") + "] " + layer);
+                ExceptionFramePresentation.decorate(label, failure, selected, layer.call);
+                return label;
+            }
+        });
         frames.setFixedCellHeight(26); frames.setFixedCellWidth(700);
         variables.setRootVisible(false); variables.setShowsRootHandles(true);
         JPanel values = new JPanel(new BorderLayout());
@@ -120,6 +142,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         ReDebugUi.readOnly(differences); differences.setLineWrap(true); differences.setWrapStyleWord(true);
         ReDebugBundle.text(differences, "Use Captured differences in Filters and debug navigation to compare snapshots.");
         ReDebugBundle.tab(timeline, "Changes", ReDebugUi.scroll(differences));
+        ReDebugBundle.tab(timeline, "Variable timeline", variableTimeline);
         timeline.addChangeListener(event -> { if (timeline.getSelectedIndex() == 1) loadDifferences(); });
         JSplitPane body = new JSplitPane(JSplitPane.VERTICAL_SPLIT, timeline, lower);
         body.setBorder(BorderFactory.createEmptyBorder());
@@ -200,7 +223,8 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         if (!(cause instanceof CancellationException)) ReDebugBundle.text(position, "Cannot open recording: %s", cause.getMessage());
     }
     void reset() {
-        cancelWork(); session = null; displayed = List.of(); source.clear(); selectedCall.accept(0L);
+        exception.setVisible(false); ReDebugBundle.raw(exception, "");
+        cancelWork(); variableTimeline.reset(); session = null; displayed = List.of(); source.clear(); selectedCall.accept(0L);
         updating = true;
         try {
             frames.setModel(new FramesModel(displayed)); stackModel.clear();
@@ -213,6 +237,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     }
     private void cancelWork() {
         version++;
+        variableTimeline.cancel();
         if (worker != null) { worker.cancel(true); worker = null; }
         if (variableWorker != null) { variableWorker.cancel(true); variableWorker = null; }
         if (differenceWorker != null) { differenceWorker.cancel(true); differenceWorker = null; }
@@ -319,6 +344,11 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
                 cursor == null ? "" : ReDebugBundle.term(" · age %s ns", Math.max(0, cursor.offsetNanos - observed.offsetNanos)));
             provenance.setToolTipText(provenance.getText());
             CallNode call = session.index.trace.calls.get(session.observedCallId());
+            exception.setVisible(call != null && call.failed);
+            if (exception.isVisible()) {
+                ReDebugBundle.text(exception, "Call ended with exception: %s", ExceptionFramePresentation.details(call));
+                ExceptionFramePresentation.decorate(exception, true, false, call);
+            }
             source.clear();
             if (call != null) {
                 try {

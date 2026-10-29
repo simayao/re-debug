@@ -60,3 +60,8 @@ JAVA_HOME=<JDK17> python3 scripts/test-multi-process.py --multi-module
 `idea-plugin/build/distributions/idea-plugin-0.4.0-SNAPSHOT.zip`
 
 SHA-256：`56d97551a9bedb17994de921b2fec37cf1cd929f0d36f2f6a28dc493555d1c39`。
+
+
+## 0.6 连续录制
+
+支持选择多个服务后点击“开始连续录制”；每个服务按请求独立采集并发调用。“停止录制”关闭新录制接收并保留已有请求排空。单次按钮仍保留原有语义。详见[连续录制说明](continuous-recording.zh-CN.md)。

@@ -61,6 +61,12 @@ final class SnapshotVariables extends AbstractList<CapturedValue> {
     SnapshotVariables(Cache cache, long offset, byte[] row, int count) {
         this.cache = cache; this.offset = offset; this.length = row.length; this.count = count; this.digest = digest(row);
     }
+    SnapshotVariables(Cache cache, long offset, int length, int count, byte[] digest) {
+        this.cache = cache; this.offset = offset; this.length = length; this.count = count; this.digest = digest.clone();
+    }
+    long offset() { return offset; }
+    int encodedLength() { return length; }
+    byte[] rowDigest() { return digest.clone(); }
     @Override public int size() { return count; }
     @Override public CapturedValue get(int index) {
         Objects.checkIndex(index, count);

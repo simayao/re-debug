@@ -32,16 +32,26 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class Recorder {
-    enum State { IDLE, ARMED, RECORDING, WAITING, WRITING, FAILED }
+    enum State { RECORDING, WAITING, WRITING }
 
-    private static final AtomicReference<State> STATE = new AtomicReference<State>(State.IDLE);
+    private enum Mode { OFF, NEXT, CONTINUOUS }
+    private static Mode mode = Mode.OFF;
+    private static long generation;
+    private static final java.util.concurrent.ConcurrentMap<String, Recording> IN_FLIGHT =
+        new java.util.concurrent.ConcurrentHashMap<String, Recording>();
+    private static final AtomicLong completedRecordings = new AtomicLong();
+    private static final AtomicLong failedRecordings = new AtomicLong();
+    private static final AtomicLong bufferedBytes = new AtomicLong();
+    private static final AtomicLong skippedAdmissions = new AtomicLong();
+    private static final AtomicLong timedOutAdmissions = new AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicInteger waitingAdmissions = new java.util.concurrent.atomic.AtomicInteger();
+    private static final AtomicLong interruptedAdmissions = new AtomicLong();
     private static final ThreadLocal<Recording> ACTIVE = new ThreadLocal<Recording>();
     private static volatile AgentConfig config;
     private static volatile String lastRecording = "";
     private static volatile Path replaySource;
     private static RequestFilter requestFilter = RequestFilter.ANY;
     private static volatile String lastError = "";
-    private static final AtomicReference<Recording> CURRENT = new AtomicReference<Recording>();
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlineExecutor();
     static final BoundedRecordingWriter WRITER = new BoundedRecordingWriter();
     static {
@@ -79,7 +89,9 @@ public final class Recorder {
     }
 
     static synchronized boolean armNext(RequestFilter filter) {
-        if (!STATE.compareAndSet(State.IDLE, State.ARMED)) return false;
+        if (mode != Mode.OFF || !IN_FLIGHT.isEmpty() || !lastError.isEmpty()) return false;
+        mode = Mode.NEXT;
+        generation++;
         requestFilter = filter;
         replaySource = null;
         lastError = "";
@@ -88,40 +100,127 @@ public final class Recorder {
 
     static synchronized boolean armReplay(Path source) {
         if (source == null || !Files.isRegularFile(source.resolve("interactions.jsonl"))) return false;
-        if (!STATE.compareAndSet(State.IDLE, State.ARMED)) return false;
+        if (mode != Mode.OFF || !IN_FLIGHT.isEmpty() || !lastError.isEmpty()) return false;
+        mode = Mode.NEXT;
+        generation++;
         requestFilter = RequestFilter.ANY;
         replaySource = source;
         lastError = "";
         return true;
     }
 
-    static synchronized void disarm() {
-        if (STATE.compareAndSet(State.FAILED, State.IDLE)) lastError = "";
-        STATE.compareAndSet(State.ARMED, State.IDLE);
+    static synchronized boolean startContinuous(RequestFilter filter) {
+        if (mode != Mode.OFF || !IN_FLIGHT.isEmpty()) return false;
+        requestFilter = filter;
         replaySource = null;
+        lastError = "";
+        mode = Mode.CONTINUOUS;
+        generation++;
+        return true;
     }
 
-    static String status() {
-        return STATE.get().name().toLowerCase(java.util.Locale.ROOT);
+    static synchronized void disarm() {
+        mode = Mode.OFF;
+        generation++;
+        lastError = "";
+        replaySource = null;
+        Recorder.class.notifyAll();
     }
 
-    static String lastRecording() {
-        return lastRecording;
+    static synchronized String status() {
+        if (mode == Mode.CONTINUOUS) return "continuous";
+        if (mode == Mode.NEXT) return "armed";
+        for (Recording recording : IN_FLIGHT.values())
+            if (recording.state == State.RECORDING) return "recording";
+        for (Recording recording : IN_FLIGHT.values())
+            if (recording.state == State.WAITING) return "waiting";
+        if (!IN_FLIGHT.isEmpty()) return "writing";
+        return lastError.isEmpty() ? "idle" : "failed";
     }
+
+    static long bufferedBytes() { return bufferedBytes.get(); }
+    static long skippedAdmissions() { return skippedAdmissions.get(); }
+    static long timedOutAdmissions() { return timedOutAdmissions.get(); }
+    static int waitingAdmissions() { return waitingAdmissions.get(); }
+    static int writerQueueDepth() { return WRITER.queueDepth(); }
+
+    private static boolean reserve(long bytes, AgentConfig settings) {
+        long current;
+        do {
+            current = bufferedBytes.get();
+            if (bytes > settings.maxBufferedBytes - current) return false;
+        } while (!bufferedBytes.compareAndSet(current, current + bytes));
+        return true;
+    }
+
+    private static synchronized void stopForResource(String reason) {
+        mode = Mode.OFF;
+        generation++;
+        lastError = reason;
+        Recorder.class.notifyAll();
+    }
+
+    static String lastRecording() { return lastRecording; }
+    static int inFlight() { return IN_FLIGHT.size(); }
+    static long completedRecordings() { return completedRecordings.get(); }
+    static long failedRecordings() { return failedRecordings.get(); }
+    static long interruptedAdmissions() { return interruptedAdmissions.get(); }
 
     public static synchronized RequestScope beginRequest(Object request) {
-        if (STATE.get() != State.ARMED) return RequestScope.ignored();
-        if (!requestFilter.matches(request)) return RequestScope.ignored();
+        if (mode == Mode.OFF || ACTIVE.get() != null || !requestFilter.matches(request)) return RequestScope.ignored();
+        if (!awaitCapacity()) return RequestScope.ignored();
         int bodyLimit = (int) Math.min(config.maxBodyBytes, config.maxRecordingBytes / 4);
         return begin(RequestCapture.wrap(request, bodyLimit));
     }
 
+    private static boolean awaitCapacity() {
+        long expectedGeneration = generation;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.admissionWaitMillis);
+        boolean waiting = false;
+        try {
+            while (generation == expectedGeneration && mode == Mode.CONTINUOUS
+                    && IN_FLIGHT.size() >= config.maxConcurrentRecordings) {
+                if (config.admissionPolicy == AgentConfig.AdmissionPolicy.SKIP) {
+                    skippedAdmissions.incrementAndGet();
+                    return false;
+                }
+                if (!waiting) { waiting = true; waitingAdmissions.incrementAndGet(); }
+                long remaining = deadline - System.nanoTime();
+                if (config.admissionWaitMillis != 0 && remaining <= 0) {
+                    timedOutAdmissions.incrementAndGet();
+                    return false;
+                }
+                try {
+                    if (config.admissionWaitMillis == 0) Recorder.class.wait();
+                    else TimeUnit.NANOSECONDS.timedWait(Recorder.class, remaining);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    interruptedAdmissions.incrementAndGet();
+                    return false;
+                }
+            }
+            return mode != Mode.OFF && generation == expectedGeneration;
+        } finally { if (waiting) waitingAdmissions.decrementAndGet(); }
+    }
+
     public static synchronized RequestScope begin(RequestCapture request) {
-        if (!STATE.compareAndSet(State.ARMED, State.RECORDING)) return RequestScope.ignored();
+        if (mode == Mode.OFF || ACTIVE.get() != null || !awaitCapacity()) return RequestScope.ignored();
         Path source = replaySource;
         replaySource = null;
-        Recording recording = new Recording(request, config, ReplayValues.load(source));
-        CURRENT.set(recording);
+        // Reserve request buffers/metadata before accepting a recording. Encoded events reserve separately.
+        long baseBytes = 2L * Math.min(config.maxBodyBytes, config.maxRecordingBytes / 4) + 512L * 1024;
+        if (!reserve(baseBytes, config)) {
+            skippedAdmissions.incrementAndGet();
+            stopForResource("maxBufferedBytes: recording buffer budget exhausted");
+            return RequestScope.ignored();
+        }
+        Recording recording;
+        try {
+            recording = new Recording(request, config, ReplayValues.load(source));
+            recording.bufferedBytes = baseBytes;
+        } catch (Throwable failure) { bufferedBytes.addAndGet(-baseBytes); throw failure; }
+        if (mode == Mode.NEXT) mode = Mode.OFF;
+        IN_FLIGHT.put(recording.id, recording);
         ACTIVE.set(recording);
         return new RequestScope(recording);
     }
@@ -134,7 +233,7 @@ public final class Recorder {
                 if (recording.requestFinished) return;
                 recording.finish(responseStatus(response), failure);
                 recording.requestFinished = true;
-                STATE.compareAndSet(State.RECORDING, State.WAITING);
+                recording.state = State.WAITING;
                 if (recording.pendingAsync.get() != 0L) {
                     recording.deadline = DEADLINES.schedule(() -> expireAsync(recording),
                         recording.config.asyncWaitMillis, TimeUnit.MILLISECONDS);
@@ -151,8 +250,9 @@ public final class Recorder {
     static String lastError() { return lastError; }
 
     static long pendingAsync() {
-        Recording recording = CURRENT.get();
-        return recording == null ? 0L : recording.pendingAsync.get();
+        long pending = 0L;
+        for (Recording recording : IN_FLIGHT.values()) pending += recording.pendingAsync.get();
+        return pending;
     }
 
     public static MethodScope methodEnter(String className, String methodName, String descriptor) {
@@ -164,6 +264,11 @@ public final class Recorder {
         Recording recording = ACTIVE.get();
         if (recording == null || recording.closed) return null;
         return recording.enter(className, methodName, descriptor, receiver, arguments);
+    }
+
+    static String outgoingTraceparent() {
+        Recording recording = ACTIVE.get();
+        return recording == null || recording.closed || recording.httpTrace == null ? null : recording.httpTrace.outgoing();
     }
 
     public static boolean isActive() {
@@ -306,7 +411,7 @@ public final class Recorder {
                 recording.config.maxRecordingBytes / 4));
             if (recording.request.bodyTruncated()) recording.truncate("requestBody");
             if (recording.deadline != null) recording.deadline.cancel(false);
-            STATE.compareAndSet(State.WAITING, State.WRITING);
+            recording.state = State.WRITING;
         }
         if (!WRITER.submit(() -> persist(recording))) {
             releasePayload(recording);
@@ -316,10 +421,13 @@ public final class Recorder {
 
     private static void persist(Recording recording) {
         try {
-            lastRecording = RecordingWriter.write(recording).toString();
+            Path published = RecordingWriter.write(recording);
+            lastRecording = published.toString();
+            try { RecordingRetention.clean(recording.config, published); }
+            catch (IOException cleanup) { System.err.println("[ReDebug] Retention cleanup failed: " + cleanup.getMessage()); }
             releasePayload(recording);
-            CURRENT.compareAndSet(recording, null);
-            STATE.compareAndSet(State.WRITING, State.IDLE);
+            completedRecordings.incrementAndGet();
+            releaseSlot(recording);
         } catch (Throwable failure) {
             releasePayload(recording);
             persistenceFailed(recording, failure);
@@ -328,13 +436,25 @@ public final class Recorder {
 
     private static void persistenceFailed(Recording recording, Throwable failure) {
         lastError = failure.toString();
-        CURRENT.compareAndSet(recording, null);
-        STATE.compareAndSet(State.WRITING, State.FAILED);
+        failedRecordings.incrementAndGet();
+        synchronized (Recorder.class) {
+            mode = Mode.OFF;
+            generation++;
+            replaySource = null;
+            releaseSlot(recording);
+        }
         System.err.println("[ReDebug] Cannot persist recording: " + failure);
+    }
+
+    private static synchronized void releaseSlot(Recording recording) {
+        IN_FLIGHT.remove(recording.id, recording);
+        Recorder.class.notifyAll();
     }
 
     private static void releasePayload(Recording recording) {
         synchronized (recording) {
+            bufferedBytes.addAndGet(-recording.bufferedBytes);
+            recording.bufferedBytes = 0;
             recording.events.clear();
             recording.snapshots.clear();
             recording.interactions.clear();
@@ -448,6 +568,7 @@ public final class Recorder {
         private final String className;
         private final String methodName;
         private final String descriptor;
+        private long lineVisits;
 
         private MethodScope(Recording recording, long startedNanos, int depth,
                             long callId, long parentCallId,
@@ -470,6 +591,7 @@ public final class Recorder {
         final long startedNanos = System.nanoTime();
         RequestCapture request;
         final AgentConfig config;
+        final HttpTraceContext httpTrace;
         final List<String> events = new ArrayList<String>();
         final List<String> snapshots = new ArrayList<String>();
         final List<String> interactions = new ArrayList<String>();
@@ -492,6 +614,7 @@ public final class Recorder {
         boolean overflow;
         String truncationReason = "";
         long encodedBytes;
+        long bufferedBytes;
         int capturedEvents;
         volatile boolean budgetExhausted;
         // Reserve bounded request body separately and 256 KiB for request metadata and failure details.
@@ -507,6 +630,15 @@ public final class Recorder {
                 truncate("maxRecordingBytes");
                 return false;
             }
+            // Strings are retained once even when written to both legacy and v2 files.
+            long retained = json.length() * 2L + 64;
+            if (!reserve(retained, config)) {
+                budgetExhausted = true;
+                truncate("maxBufferedBytes");
+                stopForResource("maxBufferedBytes: recording buffer budget exhausted");
+                return false;
+            }
+            bufferedBytes += retained;
             capturedEvents++;
             encodedBytes += bytes;
             return true;
@@ -527,10 +659,13 @@ public final class Recorder {
         String failureMessage = "";
         String failureDetails;
 
+        volatile State state = State.RECORDING;
+
         Recording(RequestCapture request, AgentConfig config, ReplayValues replayValues) {
             this.request = request;
             this.config = config;
             this.replayValues = replayValues;
+            this.httpTrace = config.propagateHttpTrace ? HttpTraceContext.create(request.headers()) : null;
             if (request.metadataTruncated()) truncate("requestMetadata");
         }
 
@@ -556,7 +691,7 @@ public final class Recorder {
                 names.add("arg" + i);
                 values.add(arguments[i]);
             }
-            snapshot(scope, -1, names.toArray(new String[names.size()]), values.toArray());
+            if (config.captureLines) snapshot(scope, -1, names.toArray(new String[names.size()]), values.toArray());
             return scope;
         }
 
@@ -575,6 +710,7 @@ public final class Recorder {
 
         synchronized void snapshot(MethodScope scope, int line, String[] names, Object[] values) {
             if (!canCapture()) return;
+            if (!config.captureLines || (line >= 0 && scope.lineVisits++ % config.lineSnapshotInterval != 0)) return;
             long snapshotId = sequence.incrementAndGet();
             String event = RecordingWriter.snapshotJson(new SnapshotEvent(snapshotId, scope.callId, line,
                 System.nanoTime() - startedNanos, new ArrayList<Long>(callStacks.get()), names, values));
@@ -734,6 +870,11 @@ public final class Recorder {
 
         static Path write(Recording recording) throws IOException {
             Files.createDirectories(recording.config.outputDirectory);
+            if (Files.getFileStore(recording.config.outputDirectory).getUsableSpace() < recording.config.minFreeDiskBytes) {
+                RecordingRetention.clean(recording.config, null);
+                if (Files.getFileStore(recording.config.outputDirectory).getUsableSpace() < recording.config.minFreeDiskBytes)
+                    throw new IOException("minFreeDiskBytes: insufficient recording disk space");
+            }
             String timestamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS").format(new Date(recording.startedEpochMillis));
             String directoryName = timestamp + "-" + recording.id.substring(0, 8);
             Path temporary = recording.config.outputDirectory.resolve("." + directoryName + ".tmp");
@@ -774,6 +915,23 @@ public final class Recorder {
             }
         }
 
+        static String correlationId(Map<String, List<String>> headers) {
+            for (Map.Entry<String, List<String>> header : headers.entrySet()) {
+                if ("traceparent".equalsIgnoreCase(header.getKey())) {
+                    if (header.getValue().size() != 1) continue;
+                    String value = header.getValue().get(0);
+                    if (value.matches("[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}")
+                        && !value.startsWith("ff-") && !value.substring(3, 35).equals("00000000000000000000000000000000")
+                        && !value.substring(36, 52).equals("0000000000000000")) return value.substring(3, 35);
+                }
+            }
+            for (String name : new String[]{"X-Correlation-ID", "X-Request-ID"})
+                for (Map.Entry<String, List<String>> header : headers.entrySet())
+                    if (name.equalsIgnoreCase(header.getKey()) && header.getValue().size() == 1
+                        && header.getValue().get(0).matches("[A-Za-z0-9._:-]{1,128}")) return header.getValue().get(0);
+            return "";
+        }
+
         private static void writeManifest(Path path, Recording recording) throws IOException {
             StringBuilder json = new StringBuilder(512).append('{');
             append(json, "schemaVersion", 2).append(',');
@@ -784,6 +942,13 @@ public final class Recorder {
             append(json, "mainClass", recording.config.mainClass).append(',');
             append(json, "processId", ControlServer.processId()).append(',');
             append(json, "instanceId", recording.config.instanceId).append("},");
+            append(json, "correlationId", recording.httpTrace == null ? correlationId(recording.request.headers()) : recording.httpTrace.traceId).append(',');
+            if (recording.httpTrace != null) {
+                json.append("\"httpTrace\":{");
+                append(json, "traceId", recording.httpTrace.traceId).append(',');
+                append(json, "spanId", recording.httpTrace.spanId).append(',');
+                append(json, "parentSpanId", recording.httpTrace.parentSpanId).append("},");
+            }
             append(json, "id", recording.id).append(',');
             append(json, "startedAt", Instant.ofEpochMilli(recording.startedEpochMillis).toString()).append(',');
             append(json, "durationNanos", recording.durationNanos).append(',');

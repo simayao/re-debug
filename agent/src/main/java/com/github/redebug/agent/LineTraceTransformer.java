@@ -97,7 +97,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
         for (MethodNode method : source.methods) {
             String key = method.name + method.desc;
             methods.put(key, method);
-            if (reducedMethods.containsKey(key) || (method.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
+            if (!config.captureLines || !config.includesMethod(dotted, method.name) || reducedMethods.containsKey(key) || (method.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
             org.objectweb.asm.commons.CodeSizeEvaluator size = new org.objectweb.asm.commons.CodeSizeEvaluator(null);
             for (AbstractInsnNode insn : method.instructions) insn.accept(size);
             Map<Label, List<LocalVariableNode>> scopes = lineVariables(method); localScopes.put(key, scopes);
@@ -122,11 +122,11 @@ final class LineTraceTransformer implements ClassFileTransformer {
                 if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_SYNTHETIC)) != 0
                     || "<clinit>".equals(name)) return output;
                 TraceLevel level = reducedMethods.get(name + descriptor);
-                if (level == TraceLevel.NONE) return output;
+                if (level == TraceLevel.NONE || !config.includesMethod(dotted, name)) return output;
                 MethodNode buffer = methods.get(name + descriptor);
                 if (buffer == null) return output;
                 TraceAdvice advice = new TraceAdvice(output, access, name, descriptor, dotted, buffer,
-                    level != TraceLevel.CALLS, localScopes.get(name + descriptor));
+                    config.captureLines && level != TraceLevel.CALLS, localScopes.get(name + descriptor));
                 advice.analyzer = new AnalyzerAdapter(source.name, access, name, descriptor, advice);
                 return advice.analyzer;
             }

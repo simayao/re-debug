@@ -51,7 +51,7 @@ final class HistorySession {
     }
 
     void select(FrameSnapshot frame) {
-        if (frame != null && index.get(frame.snapshotId) == frame) select(frame, true);
+        if (frame != null && index.owns(frame)) select(frame, true);
     }
 
     private void select(FrameSnapshot frame, boolean remember) {
@@ -88,14 +88,24 @@ final class HistorySession {
         List<FrameSnapshot> base = scope == Scope.REQUEST ? index.all
             : scope == Scope.CALL ? index.call(scopeKey) : index.thread(scopeKey);
         if (filter.isEmpty() && line < 0) { visible = base; return; }
-        List<FrameSnapshot> result = new ArrayList<>();
-        for (FrameSnapshot frame : base) {
+        List<Integer> matching = new ArrayList<>();
+        for (int row = 0; row < base.size(); row++) {
+            FrameSnapshot frame = base.get(row);
             HistoryIndex.checkCancelled();
             CallNode call = index.trace.calls.get(frame.callId);
             String name = call == null ? "" : call.className + "." + call.methodName;
-            if ((line < 0 || frame.line == line) && name.toLowerCase(Locale.ROOT).contains(filter)) result.add(frame);
+            if ((line < 0 || frame.line == line) && name.toLowerCase(Locale.ROOT).contains(filter)) matching.add(row);
         }
-        visible = List.copyOf(result);
+        int[] positions = matching.stream().mapToInt(Integer::intValue).toArray();
+        class Selection extends AbstractList<FrameSnapshot> implements RandomAccess {
+            @Override public int size() { return positions.length; }
+            @Override public FrameSnapshot get(int row) { return base.get(positions[Objects.checkIndex(row, positions.length)]); }
+            @Override public boolean contains(Object candidate) {
+                if (!(candidate instanceof FrameSnapshot frame) || !index.owns(frame)) return false;
+                return Collections.binarySearch(this, frame, Comparator.comparingLong(value -> value.snapshotId)) >= 0;
+            }
+        }
+        visible = new Selection();
     }
 
     void move(int delta) {

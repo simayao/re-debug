@@ -65,6 +65,7 @@ final class AgentServiceMonitor implements AutoCloseable {
                 try {
                     if (endpoints.get(i).instance().isBlank()) throw new IllegalArgumentException("Refresh services to verify this Agent's identity before controlling it");
                     String response = switch (action) {
+                        case "start" -> clients.get(i).startContinuous(); case "stop" -> clients.get(i).stopContinuous();
                         case "arm" -> clients.get(i).arm(); case "prepare" -> clients.get(i).prepare(); case "disarm" -> clients.get(i).disarm();
                         default -> throw new IllegalArgumentException("Unknown recorder action");
                     };
@@ -79,6 +80,13 @@ final class AgentServiceMonitor implements AutoCloseable {
 
     private static String detail(JsonObject status) {
         String error = field(status, "lastError", "");
+        if (status.has("inFlight")) return ReDebugBundle.message("Active: %s · Completed: %s · Failed: %s · Interrupted: %s",
+            field(status, "inFlight", "0"), field(status, "completedRecordings", "0"),
+            field(status, "failedRecordings", "0"), field(status, "interruptedAdmissions", "0"))
+            + (status.has("bufferedBytes") ? " · " + ReDebugBundle.message("Buffer: %s MiB · Queue: %s · Waiting: %s · Skipped: %s · Timed out: %s",
+                Long.toString(status.get("bufferedBytes").getAsLong() / (1024 * 1024)), field(status, "writerQueueDepth", "0"),
+                field(status, "waitingAdmissions", "0"), field(status, "skippedAdmissions", "0"), field(status, "timedOutAdmissions", "0")) : "")
+            + (error.isEmpty() ? "" : " · " + error);
         if (!error.isEmpty() || !status.has("preparation")) return error;
         JsonObject preparation = status.getAsJsonObject("preparation");
         return "Instrumentation " + field(preparation, "phase", "unknown") + " · "

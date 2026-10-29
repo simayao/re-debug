@@ -49,6 +49,36 @@ class ControlServerTest {
         } finally { Recorder.disarm(); server.stop(0); }
     }
 
+    @Test void continuousControlsRequireAuthenticationAndIdentityAndAdvertiseProgress() throws Exception {
+        AgentConfig config = AgentConfig.parse("port=0;token=continuous-secret;output64=" + java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(output.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        Recorder.disarm(); Recorder.initialize(config);
+        HttpServer server = ControlServer.start(config);
+        assertNotNull(server);
+        int port = server.getAddress().getPort();
+        try {
+            assertEquals(403, request(port, "POST", "start", "wrong", null).getResponseCode());
+            assertEquals(405, request(port, "GET", "start", config.token, null).getResponseCode());
+            assertEquals(400, request(port, "POST", "start", config.token, "invalid").getResponseCode());
+            HttpURLConnection start = request(port, "POST", "start", config.token, "/orders");
+            assertEquals(200, start.getResponseCode());
+            String status = new String(read(start), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(status.contains("continuousRecording")); assertTrue(status.contains("\"state\":\"continuous\""));
+            assertTrue(status.contains("\"inFlight\":0"));
+            assertTrue(status.contains("\"completedRecordings\":"));
+            assertEquals(409, request(port, "POST", "arm", config.token, null).getResponseCode());
+            assertEquals(409, request(port, "POST", "start", config.token, null).getResponseCode());
+            HttpURLConnection stale = request(port, "POST", "stop", config.token, null);
+            stale.setRequestProperty("X-ReDebug-Instance", "wrong");
+            assertEquals(409, stale.getResponseCode()); assertEquals("continuous", Recorder.status());
+            assertEquals(200, request(port, "POST", "stop", config.token, null).getResponseCode());
+            assertEquals("idle", Recorder.status());
+            assertEquals(200, request(port, "POST", "start", config.token, null).getResponseCode());
+            assertEquals(200, request(port, "POST", "disarm", config.token, null).getResponseCode());
+            assertEquals("idle", Recorder.status());
+        } finally { Recorder.disarm(); server.stop(0); }
+    }
+
     @Test void filtersDoNotConsumeTheArmForWrongMethodPathOrCorrelation() {
         RequestFilter filter = new RequestFilter("POST", "/orders", "X-ReDebug-Request-ID", "expected");
         assertFalse(filter.matches(new Request("GET", "/orders", "expected")));

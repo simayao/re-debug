@@ -28,6 +28,52 @@ public class LaunchScopeTest {
             try { panel.save(); fail("blank accepted"); } catch (IllegalArgumentException expected) { }
         });
     }
+    @Test public void savesActiveTextEditorWithoutRequiringEnter() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            LaunchScopePanel panel = new LaunchScopePanel();
+            RecorderSettings.LaunchScope scope = new RecorderSettings.LaunchScope(); scope.runName = "Orders";
+            panel.load(List.of(scope));
+            javax.swing.JTable table = findTable(panel);
+            assertEquals(javax.swing.DefaultCellEditor.class, table.getDefaultEditor(String.class).getClass());
+            for (int column : new int[]{0, 1, 3, 4}) {
+                assertTrue(table.editCellAt(0, column));
+                ((javax.swing.JTextField) table.getEditorComponent()).setText("app.updated");
+                assertEquals("app.updated", switch (column) {
+                    case 0 -> panel.save().get(0).runName;
+                    case 1 -> panel.save().get(0).moduleName;
+                    case 3 -> panel.save().get(0).includePackages;
+                    default -> panel.save().get(0).excludePackages;
+                });
+                assertFalse(table.isEditing());
+            }
+        });
+    }
+    @Test public void loadingScopesCancelsOldInputAndKeepsNewValues() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            LaunchScopePanel panel = new LaunchScopePanel();
+            RecorderSettings.LaunchScope old = new RecorderSettings.LaunchScope(); old.runName = "Old";
+            panel.load(List.of(old));
+            javax.swing.JTable table = findTable(panel);
+            assertTrue(table.editCellAt(0, 0));
+            ((javax.swing.JTextField) table.getEditorComponent()).setText("stale edit");
+            RecorderSettings.LaunchScope fresh = new RecorderSettings.LaunchScope(); fresh.runName = "Fresh";
+            panel.load(List.of(fresh));
+            assertFalse(table.isEditing());
+            assertEquals("Fresh", panel.save().get(0).runName);
+        });
+    }
+
+    private static javax.swing.JTable findTable(java.awt.Container parent) {
+        for (java.awt.Component child : parent.getComponents()) {
+            if (child instanceof javax.swing.JTable table) return table;
+            if (child instanceof java.awt.Container container) {
+                javax.swing.JTable table = findTable(container);
+                if (table != null) return table;
+            }
+        }
+        return null;
+    }
+
     @Test public void overridesSurviveWorkspaceSerialization() {
         RecorderSettings.Data original = new RecorderSettings.Data();
         RecorderSettings.LaunchScope scope = new RecorderSettings.LaunchScope(); scope.runName="Orders"; scope.enabled=false; scope.includePackages="app.orders";

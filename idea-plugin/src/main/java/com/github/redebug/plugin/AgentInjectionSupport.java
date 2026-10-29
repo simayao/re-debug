@@ -58,6 +58,8 @@ final class AgentInjectionSupport {
             + ";maxBodyBytes=" + settings.maxBodyBytes
             + ";maxEvents=" + settings.maxEvents;
         options += ";maxRecordingBytes=" + settings.maxRecordingBytes;
+        options += ";maxConcurrentRecordings=" + settings.maxConcurrentRecordings;
+        options += resourceOptions(settings);
         options += ";asyncWaitMillis=" + settings.asyncWaitMillis + ";maxAsyncTasks=" + settings.maxAsyncTasks;
         Path sources = LaunchSources.capture(runConfiguration.getProject(), scope.includes(), launchModule);
         if (sources != null) options += ";sourceIndex64=" + encode(sources.toString());
@@ -68,6 +70,16 @@ final class AgentInjectionSupport {
         javaParameters.getVMParametersList().add(argument);
         System.err.println("[ReDebug] Launch preparation elapsedMs=" + (System.nanoTime() - injectionStart) / 1000000);
         return true;
+    }
+
+    static String resourceOptions(RecorderSettings.Data settings) {
+        return ";admissionPolicy=" + settings.admissionPolicy + ";admissionWaitMillis=" + settings.admissionWaitMillis
+            + ";maxBufferedBytes=" + settings.maxBufferedBytes + ";minFreeDiskBytes=" + settings.minFreeDiskBytes
+            + ";retentionDays=" + settings.retentionDays + ";retentionCount=" + settings.retentionCount
+            + ";retentionBytes=" + settings.retentionBytes
+            + ";propagateHttpTrace=" + settings.propagateHttpTrace
+            + ";captureMode=" + settings.captureMode + ";lineSnapshotInterval=" + settings.lineSnapshotInterval
+            + ";includeMethods64=" + encode(settings.includeMethods) + ";excludeMethods64=" + encode(settings.excludeMethods);
     }
 
     private static boolean alreadyInjected(JavaParameters parameters) {

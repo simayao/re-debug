@@ -19,12 +19,13 @@ public class ServiceMonitorPanelTest {
         List<HttpServer> servers = new ArrayList<>();
         ServiceMonitorPanel[] panel = new ServiceMonitorPanel[1]; JTable[] table = new JTable[1];
         AtomicInteger commands = new AtomicInteger();
+        AtomicBoolean settingsValid = new AtomicBoolean(true);
         try {
             fixture(root, "Orders", "orders", servers, commands);
             fixture(root, "Payments", "payments", servers, commands);
             RecorderSettings.Data settings = new RecorderSettings.Data(); settings.token = "test";
             SwingUtilities.invokeAndWait(() -> {
-                panel[0] = new ServiceMonitorPanel(() -> root, () -> settings, () -> true, ignored -> {});
+                panel[0] = new ServiceMonitorPanel(() -> root, () -> settings, settingsValid::get, ignored -> {});
                 table[0] = find(panel[0], JTable.class, null); panel[0].setActive(true);
             });
             await(() -> table[0].getRowCount() == 2);
@@ -40,6 +41,16 @@ public class ServiceMonitorPanelTest {
             await(() -> panel[0].selected().size() == 1 && panel[0].selected().get(0).instance().equals("orders"));
             SwingUtilities.invokeAndWait(() -> find(panel[0], JButton.class, "Record all services").doClick());
             await(() -> commands.get() == 2);
+            await(() -> find(panel[0], JButton.class, "Start continuous recording").isEnabled());
+            // Wait for the command's follow-up scan before sending the next command.
+            await(() -> table[0].getValueAt(table[0].getSelectedRow(), 4).equals("armed"));
+            SwingUtilities.invokeAndWait(() -> find(panel[0], JButton.class, "Start continuous recording").doClick());
+            await(() -> commands.get() == 3);
+            await(() -> table[0].getValueAt(table[0].getSelectedRow(), 4).equals("continuous"));
+            settingsValid.set(false); // Stopping must work even if current settings drafts are invalid.
+            SwingUtilities.invokeAndWait(() -> find(panel[0], JButton.class, "Stop recording").doClick());
+            await(() -> commands.get() == 4);
+            await(() -> table[0].getValueAt(table[0].getSelectedRow(), 4).equals("idle"));
             SwingUtilities.invokeAndWait(() -> {
                 panel[0].setActive(false);
                 find(panel[0], JButton.class, "Record all services").doClick();
@@ -47,7 +58,7 @@ public class ServiceMonitorPanelTest {
                 panel[0].refresh(false);
             });
             Thread.sleep(150);
-            assertEquals(2, commands.get());
+            assertEquals(4, commands.get());
             SwingUtilities.invokeAndWait(() -> {
                 panel[0].setSize(800, 440); layout(panel[0]);
                 assertTrue(table[0].getParent().getHeight() > 40);
@@ -69,9 +80,10 @@ public class ServiceMonitorPanelTest {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0); servers.add(server);
         AtomicReference<String> state = new AtomicReference<>("idle");
         server.createContext("/", exchange -> {
+            if (exchange.getRequestURI().getPath().equals("/start")) { state.set("continuous"); commands.incrementAndGet(); }
             if (exchange.getRequestURI().getPath().equals("/arm")) { state.set("armed"); commands.incrementAndGet(); }
             if (exchange.getRequestURI().getPath().equals("/disarm")) { state.set("idle"); commands.incrementAndGet(); }
-            byte[] body = ("{\"instanceId\":\"" + instance + "\",\"protocolVersion\":1,\"capabilities\":[\"requestFilter\"],\"state\":\"" + state.get() + "\"}").getBytes(StandardCharsets.UTF_8);
+            byte[] body = ("{\"instanceId\":\"" + instance + "\",\"protocolVersion\":1,\"capabilities\":[\"requestFilter\",\"continuousRecording\"],\"state\":\"" + state.get() + "\"}").getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length); exchange.getResponseBody().write(body); exchange.close();
         }); server.start();
         Properties data = new Properties(); data.setProperty("pid", Long.toString(ProcessHandle.current().pid()));

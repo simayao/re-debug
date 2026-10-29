@@ -83,6 +83,31 @@ public final class AgentControlClientTest {
         client.arm("POST", "/orders", "X-ReDebug-Request-ID", "unique");
         assertEquals("POST /orders X-ReDebug-Request-ID unique", filter.get());
     }
+    @Test public void continuousRecordingRequiresCapabilityAndPreservesFilters() throws Exception {
+        RecorderSettings.Data settings = new RecorderSettings.Data(); settings.controlPort = server.getAddress().getPort();
+        settings.requestMethod = "POST"; settings.requestPath = "/orders";
+        settings.requestHeader = "X-Test"; settings.requestHeaderValue = "matching";
+        AgentControlClient client = new AgentControlClient(settings);
+        assertThrows(IOException.class, client::startContinuous);
+        server.removeContext("/status");
+        server.createContext("/status", exchange -> {
+            byte[] data = "{\"protocolVersion\":1,\"capabilities\":[\"continuousRecording\"]}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, data.length); exchange.getResponseBody().write(data); exchange.close();
+        });
+        java.util.concurrent.atomic.AtomicReference<String> captured = new java.util.concurrent.atomic.AtomicReference<>();
+        server.createContext("/start", exchange -> {
+            captured.set(exchange.getRequestMethod() + " " + exchange.getRequestHeaders().getFirst("X-ReDebug-Method") + " "
+                + exchange.getRequestHeaders().getFirst("X-ReDebug-Path") + " "
+                + exchange.getRequestHeaders().getFirst("X-ReDebug-Match-Header") + " "
+                + exchange.getRequestHeaders().getFirst("X-ReDebug-Match-Value"));
+            exchange.sendResponseHeaders(200, 0); exchange.close();
+        });
+        java.util.concurrent.atomic.AtomicBoolean stopped = new java.util.concurrent.atomic.AtomicBoolean();
+        server.createContext("/disarm", exchange -> { stopped.set(true); exchange.sendResponseHeaders(200, 0); exchange.close(); });
+        client.startContinuous(); assertEquals("POST POST /orders X-Test matching", captured.get());
+        client.stopContinuous(); assertTrue(stopped.get());
+    }
+
     @Test public void rejectsStaleSelectedInstanceAndSnapshotsSettingsForAnOperation() throws Exception {
         RecorderSettings.Data settings = new RecorderSettings.Data(); settings.controlPort = server.getAddress().getPort();
         settings.selectedAgentInstance = "expected-instance";

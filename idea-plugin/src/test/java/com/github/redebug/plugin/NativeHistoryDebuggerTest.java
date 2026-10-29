@@ -11,6 +11,9 @@ import java.util.List;
 public class NativeHistoryDebuggerTest extends BasePlatformTestCase {
     public void testOfflineSessionPublishesNativeFramesAndRejectsExecution() throws Exception {
         HistorySession history = HistorySessionTest.session();
+        history.index.trace.calls.get(3L).failed = true;
+        history.index.trace.calls.get(3L).endSequence = 9;
+        history.index.trace.calls.get(3L).failureMessage = "IllegalStateException: native presentation test";
         history.jump(6);
         XDebugSession session = XDebuggerManager.getInstance(getProject()).startSessionAndShowTab("ReDebug History test", null,
             new XDebugProcessStarter() {
@@ -21,6 +24,10 @@ public class NativeHistoryDebuggerTest extends BasePlatformTestCase {
             pumpUntil(() -> session.getSuspendContext() != null);
             List<XStackFrame> frames = frames(session.getSuspendContext().getActiveExecutionStack());
             assertEquals(2, frames.size());
+            com.intellij.ui.SimpleColoredComponent presentation = new com.intellij.ui.SimpleColoredComponent();
+            frames.get(0).customizePresentation(presentation);
+            assertTrue(presentation.getCharSequence(false).toString().contains(ReDebugBundle.message("Exception exit")));
+            assertNotNull(presentation.getIcon());
             HistorySuspendContext.Frame parent = (HistorySuspendContext.Frame) frames.get(1);
             assertEquals(1, parent.layer.identity().callId);
             assertEquals(2, parent.layer.captured().snapshotId); // not future #15

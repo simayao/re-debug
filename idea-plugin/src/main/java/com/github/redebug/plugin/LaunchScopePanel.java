@@ -16,6 +16,10 @@ final class LaunchScopePanel extends JPanel {
         super(new BorderLayout(6, 6));
         setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
         add(ReDebugUi.hint("Exact names. Configuration rules take priority over module rules; empty package fields inherit defaults."), BorderLayout.NORTH);
+        // Scope cells are plain text. Avoid JTable's reflective GenericEditor,
+        // whose conversion failure prevents saving even when the text is valid.
+        table.setDefaultEditor(String.class, new DefaultCellEditor(new JTextField()));
+        table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         int[] widths = {190, 150, 65, 250, 250};
         for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
@@ -24,11 +28,12 @@ final class LaunchScopePanel extends JPanel {
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEADING));
         JButton add = ReDebugBundle.button("Add override"), remove = ReDebugBundle.button("Remove selected");
         add.addActionListener(e -> model.addRow(new Object[]{"", "", true, "", ""}));
-        remove.addActionListener(e -> { int[] rows = table.getSelectedRows(); for (int i = rows.length - 1; i >= 0; i--) model.removeRow(table.convertRowIndexToModel(rows[i])); });
+        remove.addActionListener(e -> { int[] rows = table.getSelectedRows(); if (table.isEditing()) table.getCellEditor().cancelCellEditing(); for (int i = rows.length - 1; i >= 0; i--) model.removeRow(table.convertRowIndexToModel(rows[i])); });
         actions.add(add); actions.add(remove); add(actions, BorderLayout.SOUTH);
         ReDebugBundle.table(table); ReDebugBundle.register(this);
     }
     void load(List<RecorderSettings.LaunchScope> scopes) {
+        if (table.isEditing()) table.getCellEditor().cancelCellEditing();
         model.setRowCount(0);
         if (scopes != null) for (var scope : scopes) model.addRow(new Object[]{scope.runName, scope.moduleName, scope.enabled, scope.includePackages, scope.excludePackages});
     }

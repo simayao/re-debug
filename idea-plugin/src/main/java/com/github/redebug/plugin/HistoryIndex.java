@@ -12,6 +12,12 @@ final class HistoryIndex {
 
     HistoryIndex(RequestTrace trace) {
         this.trace = trace;
+        if (trace.pagedFrames != null) {
+            all = trace.pagedFrames.all;
+            byCall.putAll(trace.frames);
+            byThread.putAll(trace.pagedFrames.threads(trace.calls));
+            return;
+        }
         List<FrameSnapshot> ordered = new ArrayList<>();
         for (List<FrameSnapshot> frames : trace.frames.values()) ordered.addAll(frames);
         ordered.sort(Comparator.comparingLong(frame -> frame.snapshotId));
@@ -34,7 +40,8 @@ final class HistoryIndex {
         if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
     }
 
-    FrameSnapshot get(long id) { return byId.get(id); }
+    FrameSnapshot get(long id) { return trace.pagedFrames == null ? byId.get(id) : trace.pagedFrames.find(id); }
+    boolean owns(FrameSnapshot frame) { return trace.pagedFrames == null ? byId.get(frame.snapshotId) == frame : trace.pagedFrames.owns(frame); }
     List<FrameSnapshot> call(long id) { return byCall.getOrDefault(id, List.of()); }
     List<FrameSnapshot> thread(long id) { return byThread.getOrDefault(id, List.of()); }
 

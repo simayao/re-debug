@@ -49,6 +49,11 @@ final class RequestReplayer {
         request.method(recording.method(),
             body.length == 0 ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
 
+        return send(request.build());
+    }
+
+    static String send(HttpRequest request) throws IOException, InterruptedException {
+        URI target = request.uri();
         HttpClient.Builder client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10));
         String host = target.getHost();
         if ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
@@ -59,7 +64,7 @@ final class RequestReplayer {
             });
         }
         HttpResponse<byte[]> response = client.build()
-            .send(request.build(), info -> new LimitedResponseSubscriber(64 * 1024));
+            .send(request, info -> new LimitedResponseSubscriber(64 * 1024));
         byte[] responseBody = response.body();
         int visible = Math.min(responseBody.length, 64 * 1024);
         return "HTTP " + response.statusCode() + "\n\n"

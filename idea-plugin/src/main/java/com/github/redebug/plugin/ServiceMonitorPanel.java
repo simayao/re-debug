@@ -35,7 +35,8 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
         button(actions, "Check Agent", () -> refresh(true));
         button(actions, "Prepare selected", () -> control("prepare", false));
         button(actions, "Record next request", () -> control(true, false));
-        button(actions, "Stop recording", () -> control(false, false));
+        button(actions, "Start continuous recording", () -> control("start", false));
+        button(actions, "Stop recording", () -> control("stop", false));
         button(actions, "Record all services", () -> control(true, true));
         button(actions, "Disarm all services", () -> control(false, true));
         heading.add(actions);
@@ -116,9 +117,12 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
 
     private void control(boolean arm, boolean all) { control(arm ? "arm" : "disarm", all); }
     private void control(String action, boolean all) {
-        if (!active || closed || !save.getAsBoolean()) return;
+        if (!active || closed) return;
+        boolean stopping = action.equals("stop") || action.equals("disarm");
+        // Invalid drafts must not prevent stopping the recorder already running on a selected service.
+        if (!stopping && !save.getAsBoolean()) return;
         if (command != null) {
-            if (!action.equals("disarm")) return;
+            if (!action.equals("disarm") && !action.equals("stop")) return;
             command.cancel(true); command = null;
         }
         List<AgentEndpoint> targets = all ? model.rows.stream().map(AgentServiceMonitor.Service::endpoint).toList() : selected();
@@ -129,7 +133,7 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
         if (scan != null) { scan.cancel(true); scan = null; }
         generation++;
         java.util.concurrent.Callable<List<AgentServiceMonitor.Result>> operation = AgentServiceMonitor.command(targets, snapshot, action);
-        ReDebugBundle.text(results, action.equals("prepare") ? "Preparing %s services…" : action.equals("arm") ? "Preparing and arming %s services…" : "Disarming %s services…", targets.size());
+        ReDebugBundle.text(results, action.equals("prepare") ? "Preparing %s services…" : (action.equals("arm") || action.equals("start")) ? "Preparing and arming %s services…" : "Disarming %s services…", targets.size());
         SwingWorker<List<AgentServiceMonitor.Result>, Void> task = new SwingWorker<>() {
             @Override protected List<AgentServiceMonitor.Result> doInBackground() throws Exception { return operation.call(); }
             @Override protected void done() {

@@ -15,6 +15,7 @@ final class RequestTrace {
     final Map<Long, CallNode> calls;
     final Map<Long, List<FrameSnapshot>> frames;
     final List<String> diagnostics;
+    final PagedFrames pagedFrames;
 
     RequestTrace(Path directory, int schemaVersion, Map<Long, CallNode> calls,
                  Map<Long, List<FrameSnapshot>> frames) {
@@ -27,6 +28,8 @@ final class RequestTrace {
         this.directory = directory;
         this.schemaVersion = schemaVersion;
         this.calls = Collections.unmodifiableMap(new LinkedHashMap<Long, CallNode>(calls));
+        this.pagedFrames = frames instanceof PagedFrames paged ? paged : null;
+        if (pagedFrames != null) { this.frames = pagedFrames; return; }
         Map<Long, List<FrameSnapshot>> copy = new LinkedHashMap<Long, List<FrameSnapshot>>();
         for (Map.Entry<Long, List<FrameSnapshot>> entry : frames.entrySet()) {
             copy.put(entry.getKey(), Collections.unmodifiableList(new ArrayList<FrameSnapshot>(entry.getValue())));
@@ -98,9 +101,23 @@ final class FrameSnapshot {
     final long offsetNanos;
     final List<Long> stack;
     final List<CapturedValue> variables;
+    final Object sourceIdentity;
+    final boolean metadataAvailable;
 
     FrameSnapshot(long snapshotId, long callId, int line, long offsetNanos,
                   List<Long> stack, List<CapturedValue> variables) {
+        this(snapshotId, callId, line, offsetNanos, stack, variables, null);
+    }
+
+    FrameSnapshot(long snapshotId, long callId, int line, long offsetNanos,
+                  List<Long> stack, List<CapturedValue> variables, Object sourceIdentity) {
+        this(snapshotId, callId, line, offsetNanos, stack, variables, sourceIdentity, true);
+    }
+
+    FrameSnapshot(long snapshotId, long callId, int line, long offsetNanos,
+                  List<Long> stack, List<CapturedValue> variables, Object sourceIdentity, boolean metadataAvailable) {
+        this.metadataAvailable = metadataAvailable;
+        this.sourceIdentity = sourceIdentity;
         this.snapshotId = snapshotId;
         this.callId = callId;
         this.line = line;
@@ -109,7 +126,7 @@ final class FrameSnapshot {
         this.variables = variables instanceof SnapshotVariables ? variables : List.copyOf(variables);
     }
 
-    @Override public String toString() { return line < 0 ? ReDebugBundle.message("method entry") : ReDebugBundle.message("line %s", line); }
+    @Override public String toString() { return !metadataAvailable ? ReDebugBundle.message("Snapshot metadata unavailable") : line < 0 ? ReDebugBundle.message("method entry") : ReDebugBundle.message("line %s", line); }
 }
 
 final class CapturedValue {

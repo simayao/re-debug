@@ -17,6 +17,8 @@ final class ControlServer {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", config.controlPort), 0);
             server.createContext("/status", new Handler(config, "status"));
+            server.createContext("/start", new Handler(config, "start"));
+            server.createContext("/stop", new Handler(config, "stop"));
             server.createContext("/arm", new Handler(config, "arm"));
             server.createContext("/prepare", new Handler(config, "prepare"));
             server.createContext("/disarm", new Handler(config, "disarm"));
@@ -87,7 +89,7 @@ final class ControlServer {
 
             if ("prepare".equals(action)) {
                 InstrumentationPreparation.prepare();
-            } else if ("arm".equals(action)) {
+            } else if ("arm".equals(action) || "start".equals(action)) {
                 if (!InstrumentationPreparation.prepare()) { respond(exchange, 409, statusJson()); return; }
                 RequestFilter filter;
                 try {
@@ -99,11 +101,11 @@ final class ControlServer {
                     respond(exchange, 400, "{\"error\":\"invalid_request_filter\"}");
                     return;
                 }
-                if (!Recorder.armNext(filter)) {
+                if (!("start".equals(action) ? Recorder.startContinuous(filter) : Recorder.armNext(filter))) {
                     respond(exchange, 409, statusJson());
                     return;
                 }
-            } else if ("disarm".equals(action)) {
+            } else if ("disarm".equals(action) || "stop".equals(action)) {
                 Recorder.disarm();
             }
             respond(exchange, 200, statusJson());
@@ -115,8 +117,15 @@ final class ControlServer {
                 + "\",\"agentVersion\":\"" + escape(ReDebugAgent.version())
                 + "\",\"serviceName\":\"" + escape(config.runName)
                 + "\",\"mainClass\":\"" + escape(config.mainClass) + "\",\"module\":\"" + escape(config.moduleName)
-                + "\",\"capabilities\":[\"requestFilter\",\"correlatedReplay\",\"prepareInstrumentation\"],\"state\":\"" + InstrumentationPreparation.state(Recorder.status()) + "\",\"lastRecording\":\""
+                + "\",\"capabilities\":[\"requestFilter\",\"correlatedReplay\",\"prepareInstrumentation\",\"continuousRecording\"],\"state\":\"" + InstrumentationPreparation.state(Recorder.status()) + "\",\"lastRecording\":\""
                 + escape(Recorder.lastRecording()) + "\",\"pendingAsync\":" + Recorder.pendingAsync()
+                + ",\"inFlight\":" + Recorder.inFlight() + ",\"maxConcurrentRecordings\":" + config.maxConcurrentRecordings
+                + ",\"completedRecordings\":" + Recorder.completedRecordings() + ",\"failedRecordings\":" + Recorder.failedRecordings()
+                + ",\"bufferedBytes\":" + Recorder.bufferedBytes() + ",\"maxBufferedBytes\":" + config.maxBufferedBytes
+                + ",\"writerQueueDepth\":" + Recorder.writerQueueDepth() + ",\"waitingAdmissions\":" + Recorder.waitingAdmissions()
+                + ",\"skippedAdmissions\":" + Recorder.skippedAdmissions() + ",\"timedOutAdmissions\":" + Recorder.timedOutAdmissions()
+                + ",\"admissionPolicy\":\"" + config.admissionPolicy + "\",\"admissionWaitMillis\":" + config.admissionWaitMillis
+                + ",\"interruptedAdmissions\":" + Recorder.interruptedAdmissions()
                 + ",\"lastError\":\"" + escape(InstrumentationPreparation.error().isEmpty() ? (Recorder.lastError().isEmpty() ? PerformanceDiagnostics.error() : Recorder.lastError()) : InstrumentationPreparation.error()) + "\",\"instrumentation\":" + PerformanceDiagnostics.json() + ",\"preparation\":" + InstrumentationPreparation.json() + "}";
         }
 

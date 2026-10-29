@@ -10,6 +10,17 @@ import java.util.List;
 
 final class AgentConfig {
     enum StackMode { TRACE, FULL }
+    enum AdmissionPolicy { WAIT, SKIP }
+    AdmissionPolicy admissionPolicy = AdmissionPolicy.WAIT;
+    long admissionWaitMillis = 5000;
+    long maxBufferedBytes = 512L * 1024 * 1024;
+    long minFreeDiskBytes = 256L * 1024 * 1024;
+    int retentionDays, retentionCount;
+    long retentionBytes;
+    boolean propagateHttpTrace;
+    boolean captureLines = true;
+    int lineSnapshotInterval = 1;
+    List<java.util.regex.Pattern> includeMethods = Collections.emptyList(), excludeMethods = Collections.emptyList();
 
     final Path outputDirectory;
     final int controlPort;
@@ -21,6 +32,7 @@ final class AgentConfig {
     final long maxRecordingBytes;
     final long asyncWaitMillis;
     final int maxAsyncTasks;
+    int maxConcurrentRecordings = 64;
     List<String> excludePrefixes = Collections.emptyList();
     byte[] sourceIndex = new byte[0];
     String runName = "Java application";
@@ -50,7 +62,10 @@ final class AgentConfig {
         String defaultOutput = Paths.get(System.getProperty("user.home"), ".redebug", "recordings").toString();
         String output = defaultOutput;
         String token = java.util.UUID.randomUUID().toString();
-        String includes = "", excludes = "";
+        String includes = "", excludes = "", includeMethods = "", excludeMethods = "";
+        boolean propagateHttpTrace = false;
+        boolean captureLines = true;
+        int lineSnapshotInterval = 1;
         String sourceIndex = "";
         String runName = "Java application", mainClass = "", moduleName = "";
         String redactedFields = "";
@@ -62,7 +77,12 @@ final class AgentConfig {
         long maxRecordingBytes = 256L * 1024L * 1024L;
         long asyncWaitMillis = 30_000L;
         int maxAsyncTasks = 1024;
+        int maxConcurrentRecordings = 64;
         StackMode stackMode = StackMode.TRACE;
+        AdmissionPolicy admissionPolicy = AdmissionPolicy.WAIT;
+        long admissionWaitMillis = 5000, maxBufferedBytes = 512L * 1024 * 1024;
+        long minFreeDiskBytes = 256L * 1024 * 1024, retentionBytes = 0;
+        int retentionDays = 0, retentionCount = 0;
 
         if (arguments != null && !arguments.trim().isEmpty()) {
             for (String entry : arguments.split(";")) {
@@ -88,6 +108,19 @@ final class AgentConfig {
                     else if ("maxEvents".equals(key)) maxEvents = Integer.parseInt(value);
                     else if ("maxRecordingBytes".equals(key)) maxRecordingBytes = Long.parseLong(value);
                     else if ("asyncWaitMillis".equals(key)) asyncWaitMillis = Long.parseLong(value);
+                    else if ("maxConcurrentRecordings".equals(key)) maxConcurrentRecordings = Integer.parseInt(value);
+                    else if ("admissionPolicy".equals(key)) admissionPolicy = AdmissionPolicy.valueOf(value.toUpperCase(java.util.Locale.ROOT));
+                    else if ("admissionWaitMillis".equals(key)) admissionWaitMillis = Long.parseLong(value);
+                    else if ("maxBufferedBytes".equals(key)) maxBufferedBytes = Long.parseLong(value);
+                    else if ("minFreeDiskBytes".equals(key)) minFreeDiskBytes = Long.parseLong(value);
+                    else if ("retentionDays".equals(key)) retentionDays = Integer.parseInt(value);
+                    else if ("retentionCount".equals(key)) retentionCount = Integer.parseInt(value);
+                    else if ("retentionBytes".equals(key)) retentionBytes = Long.parseLong(value);
+                    else if ("includeMethods64".equals(key)) includeMethods = decode(value);
+                    else if ("excludeMethods64".equals(key)) excludeMethods = decode(value);
+                    else if ("propagateHttpTrace".equals(key)) propagateHttpTrace = Boolean.parseBoolean(value);
+                    else if ("captureMode".equals(key)) captureLines = !"methods".equalsIgnoreCase(value);
+                    else if ("lineSnapshotInterval".equals(key)) lineSnapshotInterval = Integer.parseInt(value);
                     else if ("maxAsyncTasks".equals(key)) maxAsyncTasks = Integer.parseInt(value);
                     else if ("stackMode".equals(key)) stackMode = "full".equalsIgnoreCase(value) ? StackMode.FULL : StackMode.TRACE;
                 } catch (RuntimeException ignored) {
@@ -119,11 +152,46 @@ final class AgentConfig {
             if (!normalized.isEmpty()) excluded.add(normalized);
         }
         config.excludePrefixes = Collections.unmodifiableList(excluded);
+        config.maxConcurrentRecordings = Math.max(1, Math.min(1024, maxConcurrentRecordings));
+        config.admissionPolicy = admissionPolicy;
+        config.admissionWaitMillis = Math.max(0, Math.min(3_600_000L, admissionWaitMillis));
+        config.maxBufferedBytes = Math.max(1024L * 1024, maxBufferedBytes);
+        config.minFreeDiskBytes = Math.max(0, minFreeDiskBytes);
+        config.retentionDays = Math.max(0, Math.min(36500, retentionDays));
+        config.retentionCount = Math.max(0, retentionCount);
+        config.retentionBytes = Math.max(0, retentionBytes);
+        config.propagateHttpTrace = propagateHttpTrace;
+        config.captureLines = captureLines;
+        config.lineSnapshotInterval = Math.max(1, Math.min(1000000, lineSnapshotInterval));
+        config.includeMethods = methodPatterns(includeMethods);
+        config.excludeMethods = methodPatterns(excludeMethods);
         config.lazyInstrumentation = lazyInstrumentation;
         config.diagnostics = diagnostics;
         config.runName = runName; config.mainClass = mainClass; config.moduleName = moduleName;
         config.redaction = new RedactionPolicy(redactedFields); config.redactJdbcParameters = redactJdbcParameters;
         return config;
+    }
+
+    private static List<java.util.regex.Pattern> methodPatterns(String value) {
+        List<java.util.regex.Pattern> result = new ArrayList<java.util.regex.Pattern>();
+        for (String pattern : value.split(",")) {
+            if (pattern.trim().isEmpty()) continue;
+            StringBuilder regex = new StringBuilder();
+            for (String part : pattern.trim().split("\\*", -1)) {
+                if (regex.length() > 0) regex.append(".*");
+                regex.append(java.util.regex.Pattern.quote(part));
+            }
+            result.add(java.util.regex.Pattern.compile(regex.toString()));
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    boolean includesMethod(String owner, String method) {
+        String name = owner + "#" + method;
+        for (java.util.regex.Pattern pattern : excludeMethods) if (pattern.matcher(name).matches()) return false;
+        if (includeMethods.isEmpty()) return true;
+        for (java.util.regex.Pattern pattern : includeMethods) if (pattern.matcher(name).matches()) return true;
+        return false;
     }
 
     private static String decode(String value) {

@@ -61,7 +61,9 @@ public final class ReDebugAgent {
         AgentBuilder builder = new AgentBuilder.Default()
             .disableClassFormatChanges()
             .ignore(new FrameworkCandidateFilter())
-            .type(named("org.springframework.web.servlet.DispatcherServlet"))
+            .type(named("org.springframework.web.servlet.DispatcherServlet")
+                .or(named("com.amarsoft.osf.server.MicroServiceServlet"))
+                .or(named("com.amarsoft.osf.server.WebserviceServlet")))
             .transform(new AgentBuilder.Transformer() {
                 @Override
                 public DynamicType.Builder<?> transform(DynamicType.Builder<?> target,
@@ -70,7 +72,24 @@ public final class ReDebugAgent {
                                                         JavaModule module,
                                                         ProtectionDomain domain) {
                     return target.visit(Advice.to(DispatcherAdvice.class)
-                        .on(named("doDispatch").and(takesArguments(2))));
+                        .on(named("doDispatch").or(named("doPost")).or(named("doGet"))
+                            .and(takesArguments(2)).and(not(isAbstract())).and(not(isNative()))));
+                }
+            })
+            .type(named("com.amarsoft.osf.client.HttpClient"))
+            .transform(new AgentBuilder.Transformer() {
+                @Override public DynamicType.Builder<?> transform(DynamicType.Builder<?> target, TypeDescription type,
+                    ClassLoader loader, JavaModule module, ProtectionDomain domain) {
+                    return target.visit(Advice.to(OsfHttpClientAdvice.class).on(named("requestBuilder")
+                        .and(takesArguments(String.class)).and(returns(named("java.net.http.HttpRequest$Builder")))));
+                }
+            })
+            .type(hasSuperType(named("org.springframework.http.client.ClientHttpRequest")))
+            .transform(new AgentBuilder.Transformer() {
+                @Override public DynamicType.Builder<?> transform(DynamicType.Builder<?> target, TypeDescription type,
+                    ClassLoader loader, JavaModule module, ProtectionDomain domain) {
+                    return target.visit(Advice.to(HttpClientAdvice.class).on(named("execute").and(takesArguments(0))
+                        .and(isMethod()).and(not(isAbstract())).and(not(isNative()))));
                 }
             })
             .type(hasSuperType(named("java.sql.Statement")))

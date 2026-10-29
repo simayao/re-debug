@@ -59,6 +59,23 @@ final class AgentControlClient {
         return send("arm", "POST", method, path, header, value);
     }
 
+    String startContinuous() throws IOException, InterruptedException {
+        com.google.gson.JsonObject status;
+        try { status = com.google.gson.JsonParser.parseString(status()).getAsJsonObject(); }
+        catch (RuntimeException invalid) { throw new IOException("Invalid Agent status response", invalid); }
+        if (!status.has("protocolVersion") || status.get("protocolVersion").getAsInt() != 1
+            || !status.has("capabilities") || !status.getAsJsonArray("capabilities")
+                .contains(new com.google.gson.JsonPrimitive("continuousRecording")))
+            throw new IOException("This Agent does not support continuous recording. Restart the application with the updated Agent.");
+        prepare(status);
+        return send("start", "POST", settings.requestMethod, settings.requestPath, settings.requestHeader, settings.requestHeaderValue);
+    }
+
+    String stopContinuous() throws IOException, InterruptedException {
+        // Disarm also stops continuous admission and remains compatible with older Agents.
+        return send("disarm", "POST");
+    }
+
     String prepare() throws IOException, InterruptedException {
         com.google.gson.JsonObject status;
         try { status = com.google.gson.JsonParser.parseString(status()).getAsJsonObject(); }

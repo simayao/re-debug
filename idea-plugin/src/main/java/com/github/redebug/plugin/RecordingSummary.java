@@ -12,10 +12,12 @@ import java.nio.charset.StandardCharsets;
 final class RecordingSummary {
     final Path directory;
     final Properties metadata;
+    final boolean pinned;
 
     private RecordingSummary(Path directory, Properties metadata) {
         this.directory = directory;
         this.metadata = metadata;
+        this.pinned = RecordingFiles.pinned(directory);
     }
 
     static RecordingSummary load(Path directory) throws IOException {
@@ -27,6 +29,10 @@ final class RecordingSummary {
         if (Files.isRegularFile(directory.resolve("recording.json"))) {
             JsonObject manifest = JsonParser.parseString(new String(
                 Files.readAllBytes(directory.resolve("recording.json")), StandardCharsets.UTF_8)).getAsJsonObject();
+            if (manifest.has("correlationId")) properties.setProperty("correlation.id", manifest.get("correlationId").getAsString());
+            JsonObject trace = manifest.getAsJsonObject("httpTrace");
+            if (trace != null) for (String key : new String[]{"traceId", "spanId", "parentSpanId"})
+                if (trace.has(key)) properties.setProperty("httpTrace." + key, trace.get(key).getAsString());
             JsonObject service = manifest.getAsJsonObject("service");
             if (service != null) {
                 for (String[] field : new String[][] {{"name", "service.name"}, {"module", "service.module"},
@@ -59,6 +65,8 @@ final class RecordingSummary {
         return metadata.getProperty("request.url", "");
     }
 
+    String correlationId() { return metadata.getProperty("correlation.id", ""); }
+
     String serviceName() { return metadata.getProperty("service.name", "Unknown service"); }
 
     @Override
@@ -66,6 +74,6 @@ final class RecordingSummary {
         String started = metadata.getProperty("started.at", directory.getFileName().toString());
         String status = metadata.getProperty("response.status", "?");
         return serviceName() + "  " + metadata.getProperty("service.module", "") + "  "
-            + metadata.getProperty("service.main.class", "") + "  " + metadata.getProperty("service.process.id", "") + "  " + started + "  " + method() + "  " + status + "  " + url();
+            + metadata.getProperty("service.main.class", "") + "  " + metadata.getProperty("service.process.id", "") + "  " + correlationId() + "  " + started + "  " + method() + "  " + status + "  " + url();
     }
 }
