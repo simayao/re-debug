@@ -42,6 +42,24 @@ public final class AgentControlClientTest {
     }
 
     @Test
+    public void snapshotProbeCarriesBoundsAndInstanceIdentity() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> owner = new java.util.concurrent.atomic.AtomicReference<>();
+        server.createContext("/snapshot-probe", exchange -> {
+            owner.set(exchange.getRequestHeaders().getFirst("X-ReDebug-Probe-Class"));
+            assertEquals("123", exchange.getRequestHeaders().getFirst("X-ReDebug-Instance"));
+            assertEquals("2", exchange.getRequestHeaders().getFirst("X-ReDebug-Probe-Hits"));
+            byte[] response = "{\"instanceId\":\"123\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length); exchange.getResponseBody().write(response); exchange.close();
+        });
+        RecorderSettings.Data settings = new RecorderSettings.Data(); settings.controlPort = server.getAddress().getPort(); settings.token = "test-token"; settings.selectedAgentInstance = "123";
+        AgentControlClient client = new AgentControlClient(settings);
+        client.installProbe("example.OrderService", "save", -1, 2, 30);
+        assertEquals("example.OrderService", owner.get());
+        try { client.installProbe("example.OrderService", "save", -1, 0, 30); fail("Unbounded probe must fail"); }
+        catch (IllegalArgumentException expected) { }
+    }
+
+    @Test
     public void loopbackControlConnectionBypassesTheSystemProxy() throws Exception {
         ProxySelector.setDefault(new ProxySelector() {
             @Override

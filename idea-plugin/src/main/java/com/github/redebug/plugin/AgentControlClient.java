@@ -111,10 +111,26 @@ final class AgentControlClient {
 
     private String send(String action, String method, String matchMethod, String path, String header, String value)
             throws IOException, InterruptedException {
+        return send(action, method, matchMethod, path, header, value, java.util.Map.of());
+    }
+
+    String installProbe(String owner, String method, int line, int hits, int seconds) throws IOException, InterruptedException {
+        if (!owner.matches("[A-Za-z_$][A-Za-z0-9_$.]*") || !method.matches("[A-Za-z_$][A-Za-z0-9_$]*")
+            || line < -1 || line == 0 || hits < 1 || hits > 10000 || seconds < 1 || seconds > 3600)
+            throw new IllegalArgumentException("Invalid snapshot probe parameters");
+        return send("snapshot-probe", "POST", "", "", "", "", java.util.Map.of(
+            "Class", owner, "Method", method, "Line", Integer.toString(line), "Hits", Integer.toString(hits), "Seconds", Integer.toString(seconds)));
+    }
+
+    String clearProbe() throws IOException, InterruptedException { return send("snapshot-probe-clear", "POST"); }
+
+    private String send(String action, String method, String matchMethod, String path, String header, String value, java.util.Map<String, String> probe)
+            throws IOException, InterruptedException {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
             .uri(URI.create(endpoint() + "/" + action))
             .timeout(Duration.ofSeconds(3))
             .header("X-ReDebug-Token", settings.token);
+        probe.forEach((key, entry) -> builder.header("X-ReDebug-Probe-" + key, entry));
         if (!settings.selectedAgentInstance.isEmpty()) builder.header("X-ReDebug-Instance", settings.selectedAgentInstance);
         if (!matchMethod.isEmpty()) builder.header("X-ReDebug-Method", matchMethod);
         if (!path.isEmpty()) builder.header("X-ReDebug-Path", path);

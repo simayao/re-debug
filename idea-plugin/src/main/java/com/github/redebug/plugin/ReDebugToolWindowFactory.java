@@ -85,6 +85,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
                 () -> workspace.setSelectedIndex(1),
                 () -> { workspace.setSelectedIndex(0); inspector.setSelectedComponent(online); },
                 () -> { workspace.setSelectedIndex(0); refresh(); }));
+            workspace.addTab("Codex", new CodexConnectionPanel(project));
             JPanel languageBar = new JPanel(new FlowLayout(FlowLayout.TRAILING, 6, 2));
             languageBar.add(ReDebugUi.label("Interface language", language));
             language.putClientProperty("redebug.i18n.language", true);

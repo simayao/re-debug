@@ -14,6 +14,7 @@
     <extensions defaultExtensionNs="com.intellij">
         <codeInsight.lineMarkerProvider language="JAVA" implementationClass="com.github.redebug.plugin.ControllerRequestLineMarker"/>
         <projectService serviceImplementation="com.github.redebug.plugin.RecorderSettings"/>
+        <projectService serviceImplementation="com.github.redebug.plugin.CodexDebugService"/>
         <toolWindow id="ReDebug"
                     anchor="right"
                     factoryClass="com.github.redebug.plugin.ReDebugToolWindowFactory"/>
