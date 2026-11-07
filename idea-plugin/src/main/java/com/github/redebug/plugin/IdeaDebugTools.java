@@ -18,6 +18,7 @@ import java.util.concurrent.*;
 
 final class IdeaDebugTools implements CodexMcpServer.Backend {
     private final Project project;
+    private final JavaDebugRules rules = new JavaDebugRules();
     private final Map<XDebugSession, String> sessions = new IdentityHashMap<>();
     IdeaDebugTools(Project project) { this.project = project; }
     @Override public JsonArray tools() {
@@ -25,6 +26,11 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
         add(tools, "idea_debug_sessions", "List live Java debug sessions in this IDEA project.", "");
         add(tools, "idea_debug_breakpoints", "List Java line breakpoints in this project.", "");
         add(tools, "idea_debug_add_breakpoint", "Set a Java line breakpoint. File must be inside this project; line is 1-based.", "file:string,line:integer");
+        add(tools, "idea_debug_set_condition", "Set or clear a Java condition on an existing line breakpoint. An empty condition clears it. Java conditions can invoke target methods.", "file:string,line:integer,condition:string");
+        add(tools, "idea_debug_set_variable", "Change a visible local/parameter, instance field path or array element in a suspended frame. value is a primitive/string/char/null literal or an existing variable path; no method calls. Returns before/after values.", "session:string,frame:integer,target:string,value:string");
+        add(tools, "idea_debug_add_rule", "In one Java debug session, at the exact class/method/source line, evaluate a Java boolean condition and assign target=value on a match, then automatically continue. once defaults true; seconds defaults 300 (1..3600). Java conditions may invoke target methods. Failure disables the rule and keeps the event paused. Does not alter ordinary breakpoints.", "session:string,class:string,method:string,line:integer,condition:string,target:string,value:string,once?:boolean,seconds?:integer");
+        add(tools, "idea_debug_rules", "List automatic mutation rules, phases, hit/application counts, last before/after values and failures.", "");
+        add(tools, "idea_debug_remove_rule", "Cancel/remove an automatic mutation rule. Completed and failed records can also be removed.", "rule:string");
         add(tools, "idea_debug_remove_breakpoint", "Remove a Java line breakpoint at file and 1-based line.", "file:string,line:integer");
         add(tools, "idea_debug_frames", "Read paused session frames and local variables without invoking target methods. frame is a zero-based index.", "session:string,frame:integer");
         add(tools, "idea_debug_control", "Control an existing Java session: pause, resume, step_over, step_into, step_out. Actions return immediately; poll sessions for completion.", "session:string,action:string");
@@ -38,7 +44,7 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
     private static void add(JsonArray tools, String name, String description, String fields) {
         JsonObject tool = new JsonObject(); tool.addProperty("name", name); tool.addProperty("description", description);
         JsonObject schema = new JsonObject(); schema.addProperty("type", "object"); JsonObject properties = new JsonObject(); JsonArray required = new JsonArray();
-        if (!fields.isEmpty()) for (String field : fields.split(",")) { String[] pair = field.split(":"); JsonObject type = new JsonObject(); type.addProperty("type", pair[1]); properties.add(pair[0], type); required.add(pair[0]); }
+        if (!fields.isEmpty()) for (String field : fields.split(",")) { String[] pair = field.split(":"); JsonObject type = new JsonObject(); type.addProperty("type", pair[1]); String key = pair[0].replace("?", ""); properties.add(key, type); if (!pair[0].endsWith("?")) required.add(key); }
         schema.add("properties", properties); schema.add("required", required); schema.addProperty("additionalProperties", false); tool.add("inputSchema", schema); tools.add(tool);
     }
     @Override public JsonElement call(String name, JsonObject args) throws Exception {
@@ -49,15 +55,24 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
         for (String key : args.keySet()) if (!properties.has(key)) throw new IllegalArgumentException("Unknown argument: " + key);
         for (String key : properties.keySet()) {
             JsonElement value = args.get(key);
+            if (value == null && !schema.getAsJsonArray("required").contains(new JsonPrimitive(key))) continue;
             if (value == null || !value.isJsonPrimitive()) throw new IllegalArgumentException("Missing or invalid argument: " + key);
             String type = properties.getAsJsonObject(key).get("type").getAsString();
             if (type.equals("string") && !value.getAsJsonPrimitive().isString()) throw new IllegalArgumentException(key + " must be a string");
+            if (type.equals("boolean") && !value.getAsJsonPrimitive().isBoolean()) throw new IllegalArgumentException(key + " must be a boolean");
             if (type.equals("integer")) {
                 try { value.getAsBigDecimal().intValueExact(); }
                 catch (RuntimeException invalid) { throw new IllegalArgumentException(key + " must be a 32-bit integer"); }
                 if (!value.getAsJsonPrimitive().isNumber()) throw new IllegalArgumentException(key + " must be an integer");
             }
         }
+        if (name.equals("idea_debug_set_variable")) return setVariable(args);
+        if (name.equals("idea_debug_add_rule")) {
+            var debugProcess = edt(() -> ((JavaDebugProcess) session(text(args, "session")).getDebugProcess()).getDebuggerSession().getProcess());
+            return rules.install(debugProcess, text(args, "session"), args);
+        }
+        if (name.equals("idea_debug_rules")) return rules.list();
+        if (name.equals("idea_debug_remove_rule")) return rules.remove(text(args, "rule"));
         if (name.startsWith("idea_agent_")) return agent(name, args);
         if (name.equals("idea_debug_frames")) return frames(args);
         return edt(() -> {
@@ -77,11 +92,11 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
                 case "idea_debug_breakpoints": {
                     JsonArray result = new JsonArray();
                     for (XBreakpoint<?> breakpoint : manager().getAllBreakpoints()) if (breakpoint instanceof XLineBreakpoint<?> line && breakpoint.getType() instanceof JavaLineBreakpointType && inProject(line.getFileUrl())) {
-                        JsonObject item = new JsonObject(); item.addProperty("file", line.getFileUrl()); item.addProperty("line", line.getLine() + 1); item.addProperty("enabled", line.isEnabled()); result.add(item);
+                        JsonObject item = new JsonObject(); item.addProperty("file", line.getFileUrl()); item.addProperty("line", line.getLine() + 1); item.addProperty("enabled", line.isEnabled()); item.addProperty("condition", line.getCondition()); result.add(item);
                     }
                     return result;
                 }
-                case "idea_debug_add_breakpoint": case "idea_debug_remove_breakpoint": {
+                case "idea_debug_add_breakpoint": case "idea_debug_remove_breakpoint": case "idea_debug_set_condition": {
                     Path path = Path.of(text(args, "file")); if (!path.isAbsolute()) path = Path.of(project.getBasePath()).resolve(path);
                     path = path.toRealPath();
                     if (!path.startsWith(Path.of(project.getBasePath()).toRealPath())) throw new IllegalArgumentException("File must be inside this project");
@@ -91,7 +106,12 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
                     if (name.equals("idea_debug_add_breakpoint") && !ApplicationManager.getApplication().runReadAction((com.intellij.openapi.util.Computable<Boolean>) () -> type.canPutAt(file, line, project))) throw new IllegalArgumentException("No Java breakpoint location at this line");
                     WriteCommandAction.runWriteCommandAction(project, () -> {
                         var existing = manager().findBreakpointAtLine(type, file, line);
-                        if (name.equals("idea_debug_remove_breakpoint")) { if (existing != null) manager().removeBreakpoint(existing); }
+                        if (name.equals("idea_debug_set_condition")) {
+                            if (existing == null) throw new IllegalArgumentException("No Java line breakpoint at this location");
+                            String condition = text(args, "condition");
+                            if (condition.length() > 4096) throw new IllegalArgumentException("Condition is too long");
+                            existing.setCondition(condition.isBlank() ? null : condition);
+                        } else if (name.equals("idea_debug_remove_breakpoint")) { if (existing != null) manager().removeBreakpoint(existing); }
                         else if (existing == null) manager().addLineBreakpoint(type, file.getUrl(), line, type.createBreakpointProperties(file, line));
                     });
                     return new JsonPrimitive("ok");
@@ -106,6 +126,34 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
             }
         });
     }
+    private JsonElement setVariable(JsonObject args) throws Exception {
+        XDebugSession session = edt(() -> session(text(args, "session")));
+        var suspension = edt(() -> {
+            if (!session.isSuspended()) throw new IllegalStateException("Session must be suspended");
+            return session.getSuspendContext();
+        });
+        int index = args.get("frame").getAsInt();
+        if (index < 0 || index >= 100) throw new IllegalArgumentException("frame must be 0..99");
+        JavaDebugMutation.validateTarget(text(args, "target"));
+        var debugger = ((JavaDebugProcess) session.getDebugProcess()).getDebuggerSession();
+        CompletableFuture<JsonElement> result = new CompletableFuture<>();
+        debugger.getProcess().getManagerThread().invoke(new DebuggerCommandImpl() {
+            @Override protected void action() {
+                if (result.isCancelled()) return;
+                try {
+                    if (!session.isSuspended() || session.getSuspendContext() != suspension) throw new IllegalStateException("Suspension changed; read frames again before assigning");
+                    var thread = debugger.getContextManager().getContext().getThreadProxy();
+                    if (thread == null || index >= thread.frameCount()) throw new IllegalArgumentException("Frame unavailable");
+                    result.complete(JavaDebugMutation.assign(thread.frame(index), text(args, "target"), text(args, "value")));
+                    ApplicationManager.getApplication().invokeLater(() -> { if (!session.isStopped() && session.getSuspendContext() == suspension) session.rebuildViews(); });
+                } catch (Exception failure) { result.completeExceptionally(failure); }
+            }
+            @Override protected void commandCancelled() { result.completeExceptionally(new IllegalStateException("Debug session changed")); }
+        });
+        try { return result.get(10, TimeUnit.SECONDS); }
+        catch (TimeoutException | InterruptedException failure) { result.cancel(false); throw failure; }
+    }
+    @Override public void close() { rules.close(); }
     private JsonElement agent(String name, JsonObject args) throws Exception {
         RecorderSettings settings = RecorderSettings.getInstance(project);
         var endpoints = AgentEndpoint.discover(edt(settings::outputDirectoryPath));

@@ -41,12 +41,13 @@ public final class IdeaAgentProbeTest extends BasePlatformTestCase {
             Files.writeString(root.resolve("trigger"), "go");
             Path recording = null;
             while (recording == null && System.nanoTime() < deadline) {
-                try (var paths = Files.list(output)) { recording = paths.filter(path -> Files.isRegularFile(path.resolve("recording.json"))).findFirst().orElse(null); }
+                try (var paths = Files.list(output)) { recording = paths.filter(path -> !path.getFileName().toString().startsWith(".") && Files.isRegularFile(path.resolve("recording.json"))).findFirst().orElse(null); }
                 if (recording == null) Thread.sleep(20);
             }
             assertNotNull(Files.readString(root.resolve("target.log")), recording);
             HistorySession history = new HistorySession(new HistoryIndex(new RecordingRepository().open(recording)));
-            assertTrue("Dynamic method probe produced no snapshots", history.index.all.size() > 0);
+            assertTrue("Dynamic method probe produced no snapshots; log=" + Files.readString(root.resolve("target.log"))
+                + "; status=" + IdeaLiveDebugTest.call(server, "idea_agent_status", instanceOnly(args)), history.index.all.size() > 0);
             JsonObject identity = new JsonObject(); identity.add("instance", args.get("instance"));
             IdeaLiveDebugTest.call(server, "idea_agent_clear_probe", identity);
             JsonObject status = IdeaLiveDebugTest.call(server, "idea_agent_status", identity).getAsJsonObject();
@@ -57,4 +58,6 @@ public final class IdeaAgentProbeTest extends BasePlatformTestCase {
             try (var paths = Files.walk(root)) { for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path); }
         }
     }
+    private static JsonObject instanceOnly(JsonObject args) { JsonObject identity = new JsonObject(); identity.add("instance", args.get("instance")); return identity; }
+
 }

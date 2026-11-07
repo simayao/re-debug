@@ -12,7 +12,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 
 ## 当前能力
 
-- Codex 可通过本地 MCP 调用 IDEA 的 Java 调试会话：断点、暂停帧和变量、继续与单步，以及 Agent 动态快照探针。接入方式见 [Codex 调试说明](docs/codex-idea-debug.zh-CN.md)。
+- Codex 可通过本地 MCP 调用 IDEA 的 Java 调试会话：条件断点、暂停帧和变量修改、按条件自动赋值、继续与单步，以及 Agent 动态快照探针。接入方式见 [Codex 调试说明](docs/codex-idea-debug.zh-CN.md)。
 
 - Controller 方法左侧提供 HTTP 调用按钮，可编辑请求直接发送，或通过已运行服务的 Agent 调用并记录；无需 IDEA 启动目标服务。详见[接口直接调用](docs/controller-http-invocation.zh-CN.md)。
 

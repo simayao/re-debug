@@ -11,13 +11,16 @@ import java.util.concurrent.*;
 /** Local, authenticated, stateless Streamable HTTP MCP endpoint. */
 final class CodexMcpServer implements AutoCloseable {
     interface Backend {
+        default void close() {}
         JsonArray tools();
         JsonElement call(String name, JsonObject arguments) throws Exception;
     }
     private final HttpServer server;
+    private final Backend backend;
     private final ExecutorService executor;
     private final String token = UUID.randomUUID().toString() + UUID.randomUUID();
     CodexMcpServer(Backend backend) throws java.io.IOException {
+        this.backend = backend;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 16);
         executor = new ThreadPoolExecutor(2, 4, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16), runnable -> {
             Thread thread = new Thread(runnable, "ReDebug-Codex-MCP"); thread.setDaemon(true); return thread;
@@ -94,5 +97,5 @@ final class CodexMcpServer implements AutoCloseable {
         exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
         if (bytes.length > 0) exchange.getResponseBody().write(bytes);
     }
-    @Override public void close() { server.stop(0); executor.shutdownNow(); }
+    @Override public void close() { backend.close(); server.stop(0); executor.shutdownNow(); }
 }
