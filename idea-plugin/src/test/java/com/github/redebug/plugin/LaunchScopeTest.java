@@ -77,12 +77,21 @@ public class LaunchScopeTest {
     @Test public void overridesSurviveWorkspaceSerialization() {
         RecorderSettings.Data original = new RecorderSettings.Data();
         RecorderSettings.LaunchScope scope = new RecorderSettings.LaunchScope(); scope.runName="Orders"; scope.enabled=false; scope.includePackages="app.orders";
-        original.launchScopes.add(scope); original.startupMode="lazy";
+        original.launchScopes.add(scope); original.startupMode="lazy"; original.projectOnly=true;
         var xml = com.intellij.util.xmlb.XmlSerializer.serialize(original);
         RecorderSettings.Data restored = com.intellij.util.xmlb.XmlSerializer.deserialize(xml, RecorderSettings.Data.class);
         assertEquals("lazy",restored.startupMode);
+        assertTrue(restored.projectOnly);
         assertFalse(RecorderSettings.launchOptions(restored,"Orders","").enabled());
         assertEquals("app.orders",RecorderSettings.launchOptions(restored,"Orders","").includes());
+    }
+
+    @Test public void projectFilterOptionsAreEncodedAndDisabledByDefault() {
+        assertFalse(new RecorderSettings.Data().projectOnly);
+        assertEquals("", AgentInjectionSupport.projectOptions(false, "/tmp/project"));
+        String roots = "/tmp/project classes\n/tmp/other";
+        String encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(roots.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(";projectOnly=true;projectRoots64=" + encoded, AgentInjectionSupport.projectOptions(true, roots));
     }
 
 }

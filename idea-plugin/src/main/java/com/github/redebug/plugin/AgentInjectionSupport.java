@@ -60,6 +60,11 @@ final class AgentInjectionSupport {
         options += ";maxRecordingBytes=" + settings.maxRecordingBytes;
         options += ";maxConcurrentRecordings=" + settings.maxConcurrentRecordings;
         options += resourceOptions(settings);
+        if (settings.projectOnly) {
+            String roots = ProjectOutputRoots.capture(runConfiguration.getProject());
+            options += projectOptions(true, roots);
+            if (roots.isEmpty()) System.err.println("[ReDebug] No project output directories found; project-only capture will skip all classes.");
+        }
         options += ";asyncWaitMillis=" + settings.asyncWaitMillis + ";maxAsyncTasks=" + settings.maxAsyncTasks;
         Path sources = LaunchSources.capture(runConfiguration.getProject(), scope.includes(), launchModule);
         if (sources != null) options += ";sourceIndex64=" + encode(sources.toString());
@@ -80,6 +85,10 @@ final class AgentInjectionSupport {
             + ";propagateHttpTrace=" + settings.propagateHttpTrace
             + ";captureMode=" + settings.captureMode + ";lineSnapshotInterval=" + settings.lineSnapshotInterval
             + ";includeMethods64=" + encode(settings.includeMethods) + ";excludeMethods64=" + encode(settings.excludeMethods);
+    }
+
+    static String projectOptions(boolean enabled, String roots) {
+        return enabled ? ";projectOnly=true;projectRoots64=" + encode(roots) : "";
     }
 
     private static boolean alreadyInjected(JavaParameters parameters) {

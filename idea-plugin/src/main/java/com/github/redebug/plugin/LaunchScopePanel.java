@@ -39,6 +39,10 @@ final class LaunchScopePanel extends JPanel {
     }
     List<RecorderSettings.LaunchScope> save() {
         if (table.isEditing() && !table.getCellEditor().stopCellEditing()) throw new IllegalArgumentException(ReDebugBundle.message("Finish editing the launch scope first."));
+        return values();
+    }
+    void validateDraft() { if (!table.isEditing()) values(); }
+    private List<RecorderSettings.LaunchScope> values() {
         List<RecorderSettings.LaunchScope> scopes = new ArrayList<>(); Set<String> seen = new HashSet<>();
         for (int row = 0; row < model.getRowCount(); row++) {
             RecorderSettings.LaunchScope scope = new RecorderSettings.LaunchScope();

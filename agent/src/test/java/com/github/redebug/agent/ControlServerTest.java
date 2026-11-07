@@ -25,6 +25,10 @@ class ControlServerTest {
             assertTrue(json.contains("\"protocolVersion\":1"));
             assertTrue(json.contains("\"processId\":"));
             assertTrue(json.contains("\"agentVersion\":"));
+            com.google.gson.JsonObject metrics = com.google.gson.JsonParser.parseString(json).getAsJsonObject().getAsJsonObject("jvmMetrics");
+            assertTrue(metrics.get("heapUsedBytes").getAsLong() > 0);
+            assertTrue(metrics.get("threadCount").getAsInt() > 0);
+            assertTrue(metrics.has("gcCount")); assertTrue(metrics.has("processCpuTimeNanos"));
             assertTrue(json.contains("orders-module")); assertTrue(json.contains("example.OrdersApplication"));
             assertFalse(json.contains("test-secret"));
             java.util.Properties endpoint = new java.util.Properties();
@@ -47,6 +51,64 @@ class ControlServerTest {
             assertEquals(200, request(port, "POST", "disarm", "test-secret", null).getResponseCode());
             assertEquals("idle", Recorder.status());
         } finally { Recorder.disarm(); server.stop(0); }
+    }
+
+    @Test void recordingTransferRequiresAuthenticationIdentityAndRestrictsFiles() throws Exception {
+        AgentConfig config = AgentConfig.parse("port=0;token=transfer-secret;output64=" + java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(output.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        java.nio.file.Path recording = java.nio.file.Files.createDirectory(output.resolve("record-1"));
+        java.nio.file.Files.write(recording.resolve("recording.json"), "{\"schemaVersion\":2}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(recording.resolve("secret.txt"), "private".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        HttpServer server = ControlServer.start(config);
+        try {
+            int port = server.getAddress().getPort();
+            assertEquals(403, request(port, "GET", "recordings", "wrong", null).getResponseCode());
+            assertEquals(409, request(port, "GET", "recordings", config.token, null).getResponseCode());
+            HttpURLConnection list = request(port, "GET", "recordings", config.token, null);
+            list.setRequestProperty("X-ReDebug-Instance", config.instanceId);
+            assertEquals(200, list.getResponseCode());
+            String body = new String(read(list), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(body.contains("record-1")); assertFalse(body.contains("secret.txt"));
+            HttpURLConnection invalid = request(port, "GET", "recording-file?id=..%2Frecord-1&file=recording.json", config.token, null);
+            invalid.setRequestProperty("X-ReDebug-Instance", config.instanceId); assertEquals(400, invalid.getResponseCode());
+            HttpURLConnection secret = request(port, "GET", "recording-file?id=record-1&file=secret.txt", config.token, null);
+            secret.setRequestProperty("X-ReDebug-Instance", config.instanceId); assertEquals(400, secret.getResponseCode());
+            HttpURLConnection file = request(port, "GET", "recording-file?id=record-1&file=recording.json", config.token, null);
+            file.setRequestProperty("X-ReDebug-Instance", config.instanceId); assertEquals(200, file.getResponseCode());
+            assertNotNull(file.getHeaderField("X-ReDebug-SHA256")); assertTrue(new String(read(file), java.nio.charset.StandardCharsets.UTF_8).contains("schemaVersion"));
+            HttpURLConnection range = request(port, "GET", "recording-file?id=record-1&file=recording.json", config.token, null);
+            range.setRequestProperty("X-ReDebug-Instance", config.instanceId); range.setRequestProperty("Range", "bytes=1-4");
+            assertEquals(206, range.getResponseCode()); assertEquals("bytes 1-4/19", range.getHeaderField("Content-Range"));
+            assertEquals("\"sch", new String(read(range), java.nio.charset.StandardCharsets.UTF_8));
+            HttpURLConnection invalidRange = request(port, "GET", "recording-file?id=record-1&file=recording.json", config.token, null);
+            invalidRange.setRequestProperty("X-ReDebug-Instance", config.instanceId); invalidRange.setRequestProperty("Range", "bytes=0-999");
+            assertEquals(416, invalidRange.getResponseCode());
+        } finally { server.stop(0); }
+    }
+
+    @Test void slowRecordingDownloadDoesNotBlockStatusAndIsBounded() throws Exception {
+        AgentConfig config = AgentConfig.parse("port=0;token=transfer-secret;output64=" + java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(output.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        java.nio.file.Path recording = java.nio.file.Files.createDirectory(output.resolve("large-recording"));
+        java.nio.file.Files.write(recording.resolve("recording.json"), "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try (java.io.RandomAccessFile data = new java.io.RandomAccessFile(recording.resolve("calls.jsonl").toFile(), "rw")) { data.setLength(32L * 1024 * 1024); }
+        HttpServer server = ControlServer.start(config);
+        HttpURLConnection slow = null;
+        try {
+            int port = server.getAddress().getPort();
+            slow = request(port, "GET", "recording-file?id=large-recording&file=calls.jsonl", config.token, null);
+            slow.setRequestProperty("X-ReDebug-Instance", config.instanceId);
+            assertEquals(200, slow.getResponseCode());
+            // Do not consume the large response: its blocked writer must not prevent control requests.
+            Thread.sleep(250);
+            HttpURLConnection status = request(port, "GET", "status", config.token, null);
+            assertEquals(200, status.getResponseCode()); read(status);
+            HttpURLConnection cancel = request(port, "POST", "disarm", config.token, null);
+            assertEquals(200, cancel.getResponseCode()); read(cancel);
+            HttpURLConnection competing = request(port, "GET", "recording-file?id=large-recording&file=calls.jsonl", config.token, null);
+            competing.setRequestProperty("X-ReDebug-Instance", config.instanceId);
+            assertEquals(429, competing.getResponseCode()); competing.disconnect();
+        } finally { if (slow != null) slow.disconnect(); server.stop(0); }
     }
 
     @Test void continuousControlsRequireAuthenticationAndIdentityAndAdvertiseProgress() throws Exception {

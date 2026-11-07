@@ -22,12 +22,19 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
     private final Supplier<RecorderSettings.Data> settings;
     private final BooleanSupplier save;
     private final Consumer<ReDebugBundle.Presentation> status;
+    private final Runnable recordingAvailable;
     private SwingWorker<?, ?> scan, command;
     private long generation;
     private boolean active, closed;
 
     ServiceMonitorPanel(Supplier<Path> directory, Supplier<RecorderSettings.Data> settings, BooleanSupplier save, Consumer<ReDebugBundle.Presentation> status) {
+        this(directory, settings, save, status, () -> {});
+    }
+
+    ServiceMonitorPanel(Supplier<Path> directory, Supplier<RecorderSettings.Data> settings, BooleanSupplier save,
+                        Consumer<ReDebugBundle.Presentation> status, Runnable recordingAvailable) {
         super(new BorderLayout(0, 6));
+        this.recordingAvailable = recordingAvailable;
         this.directory = directory; this.settings = settings; this.save = save; this.status = status;
         JPanel heading = ReDebugUi.stack();
         JPanel actions = ReDebugUi.row();
@@ -108,7 +115,10 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
                     ReDebugBundle.text(summary, "%s services · %s connected · %s selected", services.size(),
                         services.stream().filter(service -> !service.state().equals("unavailable")).count(), selected().size());
                     // Only notify; offline record loading stays under the user's Refresh action.
-                    if (completed) status.accept(ReDebugBundle.term("New service recording available. Refresh local recordings to browse it."));
+                    if (completed) {
+                        recordingAvailable.run();
+                        status.accept(ReDebugBundle.term("New service recording available. Refresh local recordings to browse it."));
+                    }
                 } catch (Exception failure) { ReDebugBundle.text(summary, "Cannot refresh services: %s", failure.getMessage()); }
             }
         };
@@ -132,10 +142,23 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
         }
         if (scan != null) { scan.cancel(true); scan = null; }
         generation++;
-        java.util.concurrent.Callable<List<AgentServiceMonitor.Result>> operation = AgentServiceMonitor.command(targets, snapshot, action);
         ReDebugBundle.text(results, action.equals("prepare") ? "Preparing %s services…" : (action.equals("arm") || action.equals("start")) ? "Preparing and arming %s services…" : "Disarming %s services…", targets.size());
-        SwingWorker<List<AgentServiceMonitor.Result>, Void> task = new SwingWorker<>() {
-            @Override protected List<AgentServiceMonitor.Result> doInBackground() throws Exception { return operation.call(); }
+        SwingWorker<List<AgentServiceMonitor.Result>, AgentServiceMonitor.Result> task = new SwingWorker<>() {
+            private final java.util.List<AgentServiceMonitor.Result> finished = new java.util.ArrayList<>();
+            @Override protected List<AgentServiceMonitor.Result> doInBackground() throws Exception {
+                return AgentServiceMonitor.command(targets, snapshot, action, item -> publish(item)).call();
+            }
+            @Override protected void process(List<AgentServiceMonitor.Result> chunks) {
+                if (closed || isCancelled() || command != this) return;
+                finished.addAll(chunks);
+                StringBuilder text = new StringBuilder();
+                for (var item : finished) {
+                    text.append(item.endpoint().name()).append(" · PID ").append(item.endpoint().pid()).append(" · ")
+                        .append(item.success() ? ReDebugBundle.message(item.message()) : ReDebugBundle.message("FAILED: %s", item.message())).append("\n");
+                }
+                text.append(finished.size()).append(" / ").append(targets.size());
+                ReDebugBundle.raw(results, text.toString());
+            }
             @Override protected void done() {
                 if (closed || isCancelled()) return;
                 command = null;

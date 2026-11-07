@@ -103,6 +103,7 @@ public final class RecorderSettings implements PersistentStateComponent<Recorder
         public long retentionBytes;
         public boolean propagateHttpTrace;
         public String captureMode = "lines", includeMethods = "", excludeMethods = "";
+        public boolean projectOnly;
         public int lineSnapshotInterval = 1;
         public String token = UUID.randomUUID().toString();
     }

@@ -126,7 +126,7 @@ final class FrameSnapshot {
         this.variables = variables instanceof SnapshotVariables ? variables : List.copyOf(variables);
     }
 
-    @Override public String toString() { return !metadataAvailable ? ReDebugBundle.message("Snapshot metadata unavailable") : line < 0 ? ReDebugBundle.message("method entry") : ReDebugBundle.message("line %s", line); }
+    @Override public String toString() { return !metadataAvailable ? HistoryText.message("Snapshot metadata unavailable") : line < 0 ? HistoryText.message("method entry") : HistoryText.message("line %s", line); }
 }
 
 final class CapturedValue {

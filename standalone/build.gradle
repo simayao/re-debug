@@ -1,0 +1,74 @@
+plugins {
+    id 'application'
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(17) }
+}
+
+dependencies {
+    implementation project(':standalone:core')
+    implementation 'com.google.code.gson:gson:2.11.0'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+}
+
+application { mainClass = 'com.github.redebug.standalone.Workbench' }
+tasks.withType(Test).configureEach { useJUnitPlatform() }
+
+tasks.register('mcpStartScripts', CreateStartScripts) {
+    applicationName = 'redebug-mcp'
+    mainClass = 'com.github.redebug.standalone.McpServer'
+    outputDir = layout.buildDirectory.dir('mcpScripts').get().asFile
+    classpath = tasks.named('startScripts').get().classpath
+}
+applicationDistribution.into('bin') {
+    from(tasks.named('mcpStartScripts'))
+    fileMode = 0755
+}
+
+tasks.register('buildSampleApp', Exec) {
+    workingDir rootProject.projectDir
+    commandLine 'mvn', '-q', '-f', 'sample-app/pom.xml', '-DskipTests', 'package'
+    inputs.dir rootProject.file('sample-app/src')
+    inputs.file rootProject.file('sample-app/pom.xml')
+    outputs.file rootProject.file('sample-app/target/redebug-sample-app-0.2.0-SNAPSHOT.jar')
+}
+tasks.register('integrationTest', Test) {
+    description = 'Runs the standalone workflow against a real Spring Boot JVM and ReDebug agent.'
+    group = 'verification'
+    useJUnitPlatform()
+    dependsOn ':agent:fatAgentJar', tasks.named('buildSampleApp')
+    inputs.file(project(':agent').tasks.named('fatAgentJar').flatMap { it.archiveFile }).withPropertyName('agentJar')
+    inputs.file(rootProject.file('sample-app/target/redebug-sample-app-0.2.0-SNAPSHOT.jar')).withPropertyName('sampleJar')
+    filter { includeTestsMatching '*SpringBootIntegrationTest' }
+    doFirst {
+        systemProperty 'redebug.integration.agent', project(':agent').tasks.named('fatAgentJar').get().archiveFile.get().asFile.absolutePath
+        systemProperty 'redebug.integration.app', rootProject.file('sample-app/target/redebug-sample-app-0.2.0-SNAPSHOT.jar').absolutePath
+    }
+}
+
+tasks.register('sshIntegrationTest', Test) {
+    description = 'Runs the Spring Boot workflow through an isolated local OpenSSH server.'
+    group = 'verification'
+    useJUnitPlatform()
+    dependsOn ':agent:fatAgentJar', tasks.named('buildSampleApp')
+    inputs.file(project(':agent').tasks.named('fatAgentJar').flatMap { it.archiveFile }).withPropertyName('agentJar')
+    inputs.file(rootProject.file('sample-app/target/redebug-sample-app-0.2.0-SNAPSHOT.jar')).withPropertyName('sampleJar')
+    filter { includeTestsMatching '*SpringBootIntegrationTest' }
+    systemProperty 'redebug.integration.ssh', 'true'
+    doFirst {
+        systemProperty 'redebug.integration.agent', project(':agent').tasks.named('fatAgentJar').get().archiveFile.get().asFile.absolutePath
+        systemProperty 'redebug.integration.app', rootProject.file('sample-app/target/redebug-sample-app-0.2.0-SNAPSHOT.jar').absolutePath
+    }
+}
+
+tasks.register('desktopBridgeStartScripts', CreateStartScripts) {
+    applicationName = 'redebug-bridge'
+    mainClass = 'com.github.redebug.standalone.DesktopBridge'
+    outputDir = layout.buildDirectory.dir('desktopBridgeScripts').get().asFile
+    classpath = tasks.named('startScripts').get().classpath
+}
+applicationDistribution.into('bin') {
+    from(tasks.named('desktopBridgeStartScripts'))
+    fileMode = 0755
+}

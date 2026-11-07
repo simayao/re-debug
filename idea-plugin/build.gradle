@@ -4,6 +4,7 @@ plugins {
 }
 
 dependencies {
+    implementation project(':standalone:core')
     testImplementation 'junit:junit:4.13.2'
     implementation 'com.google.code.gson:gson:2.11.0'
 }

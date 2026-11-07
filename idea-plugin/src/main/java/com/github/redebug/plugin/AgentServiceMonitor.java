@@ -57,25 +57,54 @@ final class AgentServiceMonitor implements AutoCloseable {
         return command(targets, settings, arm ? "arm" : "disarm");
     }
     static Callable<List<Result>> command(List<AgentEndpoint> targets, RecorderSettings.Data settings, String action) {
+        return command(targets, settings, action, ignored -> {});
+    }
+
+    static Callable<List<Result>> command(List<AgentEndpoint> targets, RecorderSettings.Data settings,
+                                          String action, java.util.function.Consumer<Result> progress) {
         List<AgentEndpoint> endpoints = List.copyOf(targets);
         List<AgentControlClient> clients = endpoints.stream().map(endpoint -> new AgentControlClient(settings, endpoint)).toList();
         return () -> {
-            List<Result> results = new ArrayList<>();
-            for (int i = 0; i < endpoints.size(); i++) {
-                try {
-                    if (endpoints.get(i).instance().isBlank()) throw new IllegalArgumentException("Refresh services to verify this Agent's identity before controlling it");
-                    String response = switch (action) {
-                        case "start" -> clients.get(i).startContinuous(); case "stop" -> clients.get(i).stopContinuous();
-                        case "arm" -> clients.get(i).arm(); case "prepare" -> clients.get(i).prepare(); case "disarm" -> clients.get(i).disarm();
-                        default -> throw new IllegalArgumentException("Unknown recorder action");
-                    };
-                    JsonObject status = JsonParser.parseString(response).getAsJsonObject();
-                    results.add(new Result(endpoints.get(i), true, field(status, "state", "unknown")));
-                } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw interrupted; }
-                catch (Exception failure) { results.add(new Result(endpoints.get(i), false, message(failure))); }
+            if (endpoints.isEmpty()) return List.of();
+            ExecutorService commands = Executors.newFixedThreadPool(Math.min(4, endpoints.size()), task -> {
+                Thread thread = new Thread(task, "redebug-command"); thread.setDaemon(true); return thread;
+            });
+            record Completed(int index, Result result) {}
+            CompletionService<Completed> completed = new ExecutorCompletionService<>(commands);
+            List<Future<Completed>> pending = new ArrayList<>();
+            try {
+                for (int i = 0; i < endpoints.size(); i++) {
+                    final int index = i;
+                    pending.add(completed.submit(() -> new Completed(index,
+                        execute(endpoints.get(index), clients.get(index), action))));
+                }
+                Result[] results = new Result[endpoints.size()];
+                for (int i = 0; i < endpoints.size(); i++) {
+                    Completed item = completed.take().get();
+                    results[item.index()] = item.result();
+                    progress.accept(item.result());
+                }
+                return List.of(results);
+            } finally {
+                pending.forEach(task -> task.cancel(true));
+                commands.shutdownNow();
             }
-            return List.copyOf(results);
         };
+    }
+
+    private static Result execute(AgentEndpoint endpoint, AgentControlClient client, String action) throws InterruptedException {
+        try {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (endpoint.instance().isBlank()) throw new IllegalArgumentException("Refresh services to verify this Agent's identity before controlling it");
+            String response = switch (action) {
+                case "start" -> client.startContinuous(); case "stop" -> client.stopContinuous();
+                case "arm" -> client.arm(); case "prepare" -> client.prepare(); case "disarm" -> client.disarm();
+                default -> throw new IllegalArgumentException("Unknown recorder action");
+            };
+            JsonObject status = JsonParser.parseString(response).getAsJsonObject();
+            return new Result(endpoint, true, field(status, "state", "unknown"));
+        } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw interrupted; }
+        catch (Exception failure) { return new Result(endpoint, false, message(failure)); }
     }
 
     private static String detail(JsonObject status) {

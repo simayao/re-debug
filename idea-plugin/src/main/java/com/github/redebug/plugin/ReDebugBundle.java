@@ -24,6 +24,7 @@ final class ReDebugBundle {
     private static final ResourceBundle ENGLISH = ResourceBundle.getBundle("messages.ReDebugBundle", Locale.ENGLISH);
     private static final ResourceBundle CHINESE = ResourceBundle.getBundle("messages.ReDebugBundle", Locale.SIMPLIFIED_CHINESE);
     private static Language fallback = Language.parse(System.getProperty("redebug.ui.testLanguage", "zh_CN"));
+    static { HistoryText.setTranslator(ReDebugBundle::message); }
     private ReDebugBundle() {}
     static Language language() {
         if (System.getProperty("redebug.ui.testLanguage") != null || ApplicationManager.getApplication() == null) return fallback;

@@ -36,13 +36,21 @@ final class LineTraceTransformer implements ClassFileTransformer {
         "methodEnter", SCOPE, new Type[] { Type.getType(String.class), Type.getType(String.class),
         Type.getType(String.class), Type.getType(Object.class), Type.getType(Object[].class) });
     private static final org.objectweb.asm.commons.Method LINE = new org.objectweb.asm.commons.Method(
-        "line", Type.VOID_TYPE, new Type[] { SCOPE, Type.INT_TYPE,
+        "lineSampled", Type.VOID_TYPE, new Type[] { SCOPE, Type.INT_TYPE,
         Type.getType(String[].class), Type.getType(Object[].class) });
     private static final org.objectweb.asm.commons.Method EXIT = new org.objectweb.asm.commons.Method(
         "methodExit", Type.VOID_TYPE, new Type[] { SCOPE, Type.getType(Object.class), Type.getType(Throwable.class) });
 
     private final AgentConfig config;
     private volatile boolean enabled;
+    static final class DynamicTarget {
+        final String owner, method;
+        DynamicTarget(String owner, String method) { this.owner = owner; this.method = method; }
+        boolean matches(String className, String methodName) { return owner.equals(className) && method.equals(methodName); }
+    }
+    private volatile DynamicTarget dynamicTarget;
+    DynamicTarget dynamicTarget() { return dynamicTarget; }
+    void setDynamicTarget(DynamicTarget target) { dynamicTarget = target; }
 
     LineTraceTransformer(AgentConfig config) { this.config = config; this.enabled = !config.lazyInstrumentation; }
     void enable() { enabled = true; }
@@ -52,13 +60,14 @@ final class LineTraceTransformer implements ClassFileTransformer {
                             ProtectionDomain domain, byte[] bytes) {
         PerformanceDiagnostics.visited.increment();
         String dotted = className == null ? null : className.replace('/', '.');
-        if (!enabled || !config.includes(dotted)) return null;
+        if (!enabled || !config.includes(dotted) || !config.projectClasses.accepts(domain)) return null;
         long started = System.nanoTime();
         try {
+            DynamicTarget dynamic = dynamicTarget;
             Map<String, TraceLevel> reducedMethods = new HashMap<>();
             while (true) {
                 try {
-                    byte[] result = instrument(loader, dotted, bytes, reducedMethods);
+                    byte[] result = instrument(loader, dotted, bytes, reducedMethods, dynamic);
                     if (result != null) PerformanceDiagnostics.transformed(dotted, bytes.length, result.length, System.nanoTime() - started);
                     return result;
                 } catch (MethodTooLargeException oversized) {
@@ -84,7 +93,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
     private enum TraceLevel { CALLS, NONE }
 
     private byte[] instrument(ClassLoader loader, String dotted, byte[] bytes,
-                              Map<String, TraceLevel> reducedMethods) {
+                              Map<String, TraceLevel> reducedMethods, DynamicTarget dynamic) {
         // Retry from pristine input: failed writers and their labels must never be reused.
         ClassNode source = new ClassNode(Opcodes.ASM9);
         new ClassReader(bytes).accept(source, ClassReader.EXPAND_FRAMES);
@@ -97,7 +106,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
         for (MethodNode method : source.methods) {
             String key = method.name + method.desc;
             methods.put(key, method);
-            if (!config.captureLines || !config.includesMethod(dotted, method.name) || reducedMethods.containsKey(key) || (method.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
+            if (!config.captureLines || !includesMethod(dotted, method.name, dynamic) || reducedMethods.containsKey(key) || (method.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
             org.objectweb.asm.commons.CodeSizeEvaluator size = new org.objectweb.asm.commons.CodeSizeEvaluator(null);
             for (AbstractInsnNode insn : method.instructions) insn.accept(size);
             Map<Label, List<LocalVariableNode>> scopes = lineVariables(method); localScopes.put(key, scopes);
@@ -122,7 +131,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
                 if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_SYNTHETIC)) != 0
                     || "<clinit>".equals(name)) return output;
                 TraceLevel level = reducedMethods.get(name + descriptor);
-                if (level == TraceLevel.NONE || !config.includesMethod(dotted, name)) return output;
+                if (level == TraceLevel.NONE || !includesMethod(dotted, name, dynamic)) return output;
                 MethodNode buffer = methods.get(name + descriptor);
                 if (buffer == null) return output;
                 TraceAdvice advice = new TraceAdvice(output, access, name, descriptor, dotted, buffer,
@@ -132,6 +141,10 @@ final class LineTraceTransformer implements ClassFileTransformer {
             }
         });
         return writer.toByteArray();
+    }
+
+    private boolean includesMethod(String owner, String method, DynamicTarget dynamic) {
+        return config.includesMethod(owner, method) || (dynamic != null && dynamic.matches(owner, method) && !config.excludesMethod(owner, method));
     }
 
     private static final class SafeClassWriter extends ClassWriter {
@@ -229,8 +242,8 @@ final class LineTraceTransformer implements ClassFileTransformer {
             List<LocalVariableNode> active = localScopes.getOrDefault(start, java.util.Collections.emptyList());
             Label inactive = new Label();
             guarded(() -> {
-                loadLocal(scopeLocal);
-                invokeStatic(RECORDER, new org.objectweb.asm.commons.Method("isCapturing", Type.BOOLEAN_TYPE, new Type[] { SCOPE }));
+                loadLocal(scopeLocal); push(line);
+                invokeStatic(RECORDER, new org.objectweb.asm.commons.Method("shouldCaptureSampledLine", Type.BOOLEAN_TYPE, new Type[] { SCOPE, Type.INT_TYPE }));
                 ifZCmp(EQ, inactive);
                 loadLocal(scopeLocal); push(line);
                 push(active.size()); newArray(Type.getType(String.class));

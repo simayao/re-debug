@@ -42,6 +42,8 @@ final class AgentConfig {
     boolean diagnostics;
     boolean lazyInstrumentation;
     boolean redactJdbcParameters = true;
+    boolean projectOnly;
+    ProjectClassFilter projectClasses = ProjectClassFilter.disabled();
 
     private AgentConfig(Path outputDirectory, int controlPort, String token,
                         List<String> includePrefixes, StackMode stackMode,
@@ -69,7 +71,8 @@ final class AgentConfig {
         String sourceIndex = "";
         String runName = "Java application", mainClass = "", moduleName = "";
         String redactedFields = "";
-        boolean diagnostics = false, lazyInstrumentation = false;
+        boolean diagnostics = false, lazyInstrumentation = false, projectOnly = false;
+        String projectRoots = "";
         boolean redactJdbcParameters = true;
         int port = 63343;
         int maxBody = 1024 * 1024;
@@ -95,6 +98,8 @@ final class AgentConfig {
                     else if ("token".equals(key)) token = value;
                     else if ("include64".equals(key)) includes = decode(value);
                     else if ("exclude64".equals(key)) excludes = decode(value);
+                    else if ("projectOnly".equals(key)) projectOnly = Boolean.parseBoolean(value);
+                    else if ("projectRoots64".equals(key)) projectRoots = decode(value);
                     else if ("sourceIndex64".equals(key)) sourceIndex = decode(value);
                     else if ("runName64".equals(key)) runName = decode(value);
                     else if ("mainClass64".equals(key)) mainClass = decode(value);
@@ -140,6 +145,8 @@ final class AgentConfig {
             Math.max(1024, maxBody), Math.max(1000, maxEvents),
             Math.max(1024L * 1024L, maxRecordingBytes), Math.max(100L, Math.min(3_600_000L, asyncWaitMillis)),
             Math.max(1, Math.min(100_000, maxAsyncTasks)));
+        config.projectOnly = projectOnly;
+        config.projectClasses = projectOnly ? ProjectClassFilter.fromRoots(projectRoots) : ProjectClassFilter.disabled();
         if (!sourceIndex.isEmpty()) {
             try {
                 Path path = Paths.get(sourceIndex);
@@ -188,9 +195,15 @@ final class AgentConfig {
 
     boolean includesMethod(String owner, String method) {
         String name = owner + "#" + method;
-        for (java.util.regex.Pattern pattern : excludeMethods) if (pattern.matcher(name).matches()) return false;
+        if (excludesMethod(owner, method)) return false;
         if (includeMethods.isEmpty()) return true;
         for (java.util.regex.Pattern pattern : includeMethods) if (pattern.matcher(name).matches()) return true;
+        return false;
+    }
+
+    boolean excludesMethod(String owner, String method) {
+        String name = owner + "#" + method;
+        for (java.util.regex.Pattern pattern : excludeMethods) if (pattern.matcher(name).matches()) return true;
         return false;
     }
 

@@ -111,6 +111,16 @@ public class ExceptionFramePresentationTest {
                 }
                 assertEquals(1, timelines); assertEquals(1, stacks);
                 assertTrue(hasVisibleErrorBanner(panel[0]));
+                panel[0].setSize(450, 360); layout(panel[0]);
+                for (JList<?> list : lists) {
+                    if (list.getModel().getSize() == 0) continue;
+                    Object first = list.getModel().getElementAt(0);
+                    if (first instanceof FrameSnapshot || first instanceof HistoryIndex.StackLayer) {
+                        JViewport viewport = (JViewport) SwingUtilities.getAncestorOfClass(JViewport.class, list);
+                        assertTrue("Compact view must leave room for a row: " + first.getClass().getSimpleName(),
+                            viewport.getExtentSize().height >= list.getFontMetrics(list.getFont()).getHeight());
+                    }
+                }
                 panel[0].setSize(1100, 850); layout(panel[0]);
                 BufferedImage image = new BufferedImage(1100, 850, BufferedImage.TYPE_INT_RGB);
                 Graphics2D graphics = image.createGraphics(); panel[0].paint(graphics); graphics.dispose();

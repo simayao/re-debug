@@ -17,7 +17,6 @@ final class HistoryDebugProcess extends XDebugProcess {
     private final SourceResolver source;
     private final Object identity = new Object();
     private volatile boolean stopped;
-    private javax.swing.SwingWorker<HistorySession, Void> filterTask;
     private HistoryNavigationPanel navigationPanel;
 
     HistoryDebugProcess(XDebugSession session, HistorySession history) {
@@ -71,22 +70,10 @@ final class HistoryDebugProcess extends XDebugProcess {
         if (!stopped) controller.update(command);
     }
     void transform(Consumer<HistorySession> operation) {
-        cancelFiltering();
-        HistorySession copy = controller.copy();
-        if (stopped || copy == null) return;
-        long revision = controller.revision();
-        javax.swing.SwingWorker<HistorySession, Void> task = new javax.swing.SwingWorker<>() {
-            @Override protected HistorySession doInBackground() { operation.accept(copy); return copy; }
-            @Override protected void done() {
-                if (isCancelled() || stopped) return;
-                try { controller.replace(revision, get()); }
-                catch (Exception failure) { getSession().reportError("Cannot filter recording: " + failure.getMessage()); }
-                finally { if (filterTask == this) filterTask = null; }
-            }
-        };
-        filterTask = task; task.execute();
+        if (!stopped) controller.transform(operation,
+            failure -> getSession().reportError("Cannot filter recording: " + failure.getMessage()));
     }
-    void cancelFiltering() { if (filterTask != null) { filterTask.cancel(true); filterTask = null; } }
+    void cancelFiltering() { controller.cancelTransform(); }
     @Override public com.intellij.xdebugger.ui.XDebugTabLayouter createTabLayouter() {
         return new com.intellij.xdebugger.ui.XDebugTabLayouter() {
             @Override public void registerAdditionalContent(com.intellij.execution.ui.RunnerLayoutUi ui) {
@@ -142,7 +129,7 @@ final class HistoryDebugProcess extends XDebugProcess {
     }
     @Override public boolean checkCanPerformCommands() { return false; }
     @Override public boolean checkCanInitBreakpoints() { return false; }
-    private void reject() { if (!stopped) getSession().reportMessage("Read-only history: use historical snapshot navigation", com.intellij.openapi.ui.MessageType.INFO); }
+    private void reject() { if (!stopped) getSession().reportMessage(ReDebugBundle.message("Read-only history: use historical snapshot navigation"), com.intellij.openapi.ui.MessageType.INFO); }
     @Override public void startPausing() { reject(); }
     @Override public void startStepInto(XSuspendContext context) { reject(); }
     @Override public void startStepInto() { reject(); }
@@ -159,5 +146,5 @@ final class HistoryDebugProcess extends XDebugProcess {
         stopped = true; cancelFiltering(); controller.close(); source.clear();
         if (navigationPanel != null) navigationPanel.refresh(null);
     }
-    @Override public String getCurrentStateMessage() { return "ReDebug History · read-only recorded data"; }
+    @Override public String getCurrentStateMessage() { return ReDebugBundle.message("ReDebug History · read-only recorded data"); }
 }

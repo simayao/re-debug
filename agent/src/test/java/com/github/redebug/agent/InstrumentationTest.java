@@ -46,6 +46,31 @@ final class InstrumentationTest {
     }
 
     @Test
+    void instrumentsClassCompiledBySelectedRuntimeJdk() throws Exception {
+        Path source = temporary.resolve("RuntimeClassProbe.java"), classes = temporary.resolve("compiled");
+        Files.createDirectories(classes);
+        String code = "package fixture; public class RuntimeClassProbe {"
+            + " public static int work(int value) { int result = value + 3; return result; }"
+            + " public static void main(String[] args) {"
+            + " com.github.redebug.agent.Recorder.RequestScope scope = com.github.redebug.agent.InstrumentationProbeSupport.begin();"
+            + " if (work(4) != 7) throw new AssertionError();"
+            + " com.github.redebug.agent.InstrumentationProbeSupport.finish(scope);"
+            + " com.github.redebug.agent.InstrumentationProbeSupport.assertIdle();"
+            + " System.out.println(\"PROBE_OK\"); System.exit(0); } }";
+        Files.write(source, code.getBytes(StandardCharsets.UTF_8));
+        Path runtimeJava = Paths.get(System.getProperty("redebug.test.javaExecutable", Paths.get(System.getProperty("java.home"), "bin", "java").toString()));
+        Path javac = runtimeJava.resolveSibling(System.getProperty("os.name").toLowerCase().contains("win") ? "javac.exe" : "javac");
+        Process compiler = new ProcessBuilder(javac.toString(), "-g", "-cp", System.getProperty("redebug.test.agentJar") + java.io.File.pathSeparator + System.getProperty("redebug.test.classpath"),
+            "-d", classes.toString(), source.toString()).redirectErrorStream(true).start();
+        assertTrue(compiler.waitFor(20, TimeUnit.SECONDS), "Compiler timed out");
+        String errors = new String(readAll(compiler.getInputStream()), StandardCharsets.UTF_8);
+        assertEquals(0, compiler.exitValue(), errors);
+        Path recording = runProbe(";include64=Zml4dHVyZQ", "fixture.RuntimeClassProbe");
+        assertTrue(Files.size(recording.resolve("snapshots.jsonl")) > 0);
+        assertTrue(new String(Files.readAllBytes(recording.resolve("calls.jsonl")), StandardCharsets.UTF_8).contains("\"methodName\":\"work\""));
+    }
+
+    @Test
     void defaultConfigurationCapturesHttpWithoutInstrumentingApplicationClasses() throws Exception {
         Path recording = runProbe("");
         assertEquals(0, Files.size(recording.resolve("calls.jsonl")));
@@ -140,13 +165,21 @@ final class InstrumentationTest {
             "Line snapshots must remain available with ASM 7 on the host classpath");
     }
 
+    private static byte[] readAll(java.io.InputStream input) throws java.io.IOException {
+        try (java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096]; int read;
+            while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+            return output.toByteArray();
+        }
+    }
+
     private Path runProbe(String includeOption, String mainClass, boolean oldHostAsm) throws Exception {
         Path output = temporary.resolve("recordings");
         Path log = temporary.resolve("process.log");
         String encoded = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(output.toString().getBytes(StandardCharsets.UTF_8));
         String options = "output64=" + encoded + includeOption + ";port=0;token=probe";
-        Process process = new ProcessBuilder(Paths.get(System.getProperty("java.home"), "bin", "java").toString(),
+        Process process = new ProcessBuilder(System.getProperty("redebug.test.javaExecutable", Paths.get(System.getProperty("java.home"), "bin", "java").toString()),
             "-Xverify:all", "-javaagent:" + System.getProperty("redebug.test.agentJar") + "=" + options,
             "-cp", (oldHostAsm ? System.getProperty("redebug.test.hostAsm") + java.io.File.pathSeparator : "")
                 + System.getProperty("redebug.test.agentJar") + java.io.File.pathSeparator

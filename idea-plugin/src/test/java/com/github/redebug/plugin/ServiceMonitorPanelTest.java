@@ -19,13 +19,14 @@ public class ServiceMonitorPanelTest {
         List<HttpServer> servers = new ArrayList<>();
         ServiceMonitorPanel[] panel = new ServiceMonitorPanel[1]; JTable[] table = new JTable[1];
         AtomicInteger commands = new AtomicInteger();
+        AtomicInteger available = new AtomicInteger();
         AtomicBoolean settingsValid = new AtomicBoolean(true);
         try {
-            fixture(root, "Orders", "orders", servers, commands);
+            AtomicReference<String> lastRecording = fixture(root, "Orders", "orders", servers, commands);
             fixture(root, "Payments", "payments", servers, commands);
             RecorderSettings.Data settings = new RecorderSettings.Data(); settings.token = "test";
             SwingUtilities.invokeAndWait(() -> {
-                panel[0] = new ServiceMonitorPanel(() -> root, () -> settings, settingsValid::get, ignored -> {});
+                panel[0] = new ServiceMonitorPanel(() -> root, () -> settings, settingsValid::get, ignored -> {}, available::incrementAndGet);
                 table[0] = find(panel[0], JTable.class, null); panel[0].setActive(true);
             });
             await(() -> table[0].getRowCount() == 2);
@@ -34,6 +35,11 @@ public class ServiceMonitorPanelTest {
                 table[0].setRowSelectionInterval(0, 1);
                 assertEquals(Set.of("orders", "payments"), new HashSet<>(panel[0].selected().stream().map(AgentEndpoint::instance).toList()));
             });
+            assertEquals(0, available.get());
+            lastRecording.set("new-order-recording");
+            SwingUtilities.invokeAndWait(() -> panel[0].refresh(false));
+            await(() -> available.get() == 1);
+            assertEquals(0, commands.get());
             // Restarted service has the same display name but a new instance identity.
             Files.delete(root.resolve(".agents/payments.properties"));
             fixture(root, "Payments", "new-payments", servers, commands);
@@ -76,20 +82,22 @@ public class ServiceMonitorPanelTest {
         }
     }
 
-    private static void fixture(Path root, String name, String instance, List<HttpServer> servers, AtomicInteger commands) throws Exception {
+    private static AtomicReference<String> fixture(Path root, String name, String instance, List<HttpServer> servers, AtomicInteger commands) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0); servers.add(server);
         AtomicReference<String> state = new AtomicReference<>("idle");
+        AtomicReference<String> lastRecording = new AtomicReference<>("");
         server.createContext("/", exchange -> {
             if (exchange.getRequestURI().getPath().equals("/start")) { state.set("continuous"); commands.incrementAndGet(); }
             if (exchange.getRequestURI().getPath().equals("/arm")) { state.set("armed"); commands.incrementAndGet(); }
             if (exchange.getRequestURI().getPath().equals("/disarm")) { state.set("idle"); commands.incrementAndGet(); }
-            byte[] body = ("{\"instanceId\":\"" + instance + "\",\"protocolVersion\":1,\"capabilities\":[\"requestFilter\",\"continuousRecording\"],\"state\":\"" + state.get() + "\"}").getBytes(StandardCharsets.UTF_8);
+            byte[] body = ("{\"instanceId\":\"" + instance + "\",\"protocolVersion\":1,\"capabilities\":[\"requestFilter\",\"continuousRecording\"],\"state\":\"" + state.get() + "\",\"lastRecording\":\"" + lastRecording.get() + "\"}").getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length); exchange.getResponseBody().write(body); exchange.close();
         }); server.start();
         Properties data = new Properties(); data.setProperty("pid", Long.toString(ProcessHandle.current().pid()));
         data.setProperty("port", Integer.toString(server.getAddress().getPort())); data.setProperty("name", name);
         data.setProperty("instance", instance); data.setProperty("module", name.toLowerCase());
         try (var out = Files.newOutputStream(Files.createDirectories(root.resolve(".agents")).resolve(instance + ".properties"))) { data.store(out, "fixture"); }
+        return lastRecording;
     }
     private static void await(BooleanSupplier condition) throws Exception {
         long until = System.nanoTime() + 10_000_000_000L;

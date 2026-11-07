@@ -2,6 +2,8 @@
 
 日期：2026-10-26。基于当前 0.6.0-SNAPSHOT 工作区增量实现，保留已有连续录制和 Controller 调用改动。
 
+2026-10-30 更新：行抽样优化、窄窗口布局、性能实验及当前兼容性结果见 [性能评估](recording-performance-evaluation.zh-CN.md) 和下方最终验收。真实 OSF A→B 业务联调由使用者自行执行。
+
 2026-10-29 更新：补充 OSF 3.3 HTTP 客户端追踪传播与独立 Servlet 录制入口。原因、使用方式和验证边界见 [OSF 跨服务录制](osf-cross-service.zh-CN.md)。下方测试数量与安装包校验值已更新为此次构建结果。
 
 2026-10-30 更新：历史调用栈与原生历史 Frames 增加红色异常图标和加粗“异常退出”标记；时间线将异常调用最后一份已采集状态标为“异常退出前的最后快照”，未选中时使用浅红底色。顶部提示异常类型/消息，悬停及原生变量元数据提供异常说明。选中行保留原有高亮对比，普通行不会继承异常样式。此标记依据异常退出事件；最后快照不等同于准确抛出行，也不代表捕获了方法内部自行捕获的所有异常。旧格式缺少事件序号时，使用异常调用的最后一份快照。已有异常事件的旧录制无需重录。
@@ -82,19 +84,19 @@ python3 scripts/test-continuous-recording.py
 
 插件验证覆盖索引热读、同大小同时间修改、索引损坏回退、源损坏诊断、收藏和删除前复查、变量对比、诊断敏感信息排除、设置到 Agent 参数、5000 调用绘图，以及原有离线/原生 Debugger/生命周期回归。
 
-最终测试数量、性能样本和真实并发结果见本文末尾的验收结果。新增“开始使用”标签已在真实 IDEA 沙箱窗口中启动并检查可见；其按钮导航未完成自动化交互回读。本轮没有重跑完整 IDEA/JDK/Boot 兼容矩阵，不据此扩大原有支持范围。
+最终测试数量、性能样本和真实并发结果见本文末尾的验收结果。“开始使用”标签及配置采集、在线操作和录制列表导航已在真实 IDEA 沙箱窗口中交互验证。窄窗口布局调整另有离屏组件回归测试。本轮没有重跑完整 IDEA/JDK/Boot 兼容矩阵，不据此扩大原有支持范围。
 
 ## 最终验收结果
 
-- 2026-10-29：Agent 84 项、插件 82 项测试通过；2026-10-30 插件增量修改后全量 87 项测试通过，失败/错误/跳过均为 0。最新安装包打包成功。
+- 2026-10-30：Agent 90 项、插件 87 项测试通过，失败/错误/跳过均为 0；standalone 常规测试 15 项通过、1 项跳过，单独执行的 Spring Boot 集成测试通过。最新安装包打包成功。
 - Agent 的真实 Spring Boot 并发测试：两轮 40/40 请求录制成功，在途峰值 4，验证请求/变量隔离及停止后不再录制。最新证据目录：`/var/folders/z3/ytl64yr55cg7bgtz6pv1l7b80000gn/T/redebug-continuous-cb7xic_2`。
 - `python3 scripts/test-http-trace.py --lazy`：成功。URLConnection、JDK 同步/异步及 Spring HTTP 客户端共 8 个上下游关联请求；4 个显式 `traceparent` 均保留，校验请求体/方法/header 未改变，非录制请求不注入。证据目录：`/var/folders/z3/ytl64yr55cg7bgtz6pv1l7b80000gn/T/redebug-http-trace-66gftlta`。
 - 20 万事件、19 万快照、19.0 MiB 输入的单次本机测试：首次界面加载 906.7 ms；命中索引后读取仓库并构建导航索引 307.7 ms。前者包含界面加载，后者不含界面渲染，不能直接换算同条件加速比例；不是重复统计的正式性能基准。
 - 小规模 JVM 启动探针（JDK 17、每类 20 个方法，100/500 个合成类，每档 3 次；新 JVM，但 OS 缓存未控制）：500 类时无 Agent 的进程就绪中位数 107.6 ms，eager 全范围增强 580.2 ms，限定包 414.3 ms，lazy 139.4 ms；Agent 自报类加载阶段中位数分别为 42、329、161、33 ms。用于确认 lazy 确实把成本移出启动路径，不代表 Spring Boot 业务吞吐或录制期间 CPU/分配/GC 成本。完整样本：`/private/tmp/redebug-startup-check-20261026/summary.json`。
 - 5000 调用离屏绘图测试通过，验证旧 2000 调用上限已移除以及远端调用选中可绘制。
-- 安装包：`idea-plugin/build/distributions/idea-plugin-0.6.0-SNAPSHOT.zip`（17,832,606 字节）。
-- 2026-10-26 的 Plugin Verifier 1.411 对本机 IDEA IU-262.9437.185 判定 Compatible；发现 13 个计划移除 API、7 个 deprecated API、1 个 experimental API 和 1 个 internal API 使用。OSF Agent 增量修复后未重跑 Verifier。
-- 安装包 SHA-256：`50cd5adf021f831821593724534cfdb959fb9d2110c16a87667e9674b742880a`。
-- Agent SHA-256：`e4456cbcc416251a137b1babf11d9af18c01772185d32f703383b67c2d124649`；已核对插件包内 `idea-plugin/lib/redebug-agent.jar` 与构建 Agent 字节一致。
+- 安装包：`idea-plugin/build/distributions/idea-plugin-0.6.0-SNAPSHOT.zip`（17,863,669 字节）。
+- Plugin Verifier 1.411 对当前安装包验证 IDEA IC-231.9392.1 与 IU-262.9437.185 均为 Compatible。前者报告 9 个计划移除、6 个 deprecated 和 1 个 experimental API；后者报告 13 个计划移除、7 个 deprecated、1 个 experimental 和 1 个 internal API。
+- 安装包 SHA-256：`689d8df244b8e8777f092846d2736db57d587c29d8e9265798b694b2587e9b41`。
+- Agent SHA-256：`f36f0663c3edc1e7c82c165956fbc6208efbae1d8daff1f87f31b48c57f1a19b`；已核对插件包内 `idea-plugin/lib/redebug-agent.jar` 与构建 Agent 字节一致。
 - `git diff --check` 通过。未提交或覆盖已有工作区改动。
-- 完整 IDEA/JDK/Boot 兼容矩阵、真实 Spring Boot 请求负载下的 CPU/分配/GC 压测及快照差量压缩评估仍待专项验证。
+- 完整 IDEA/JDK/Boot 兼容矩阵、真实业务负载性能测试、生产快照压缩及实际 OSF A→B 业务联调仍未完成。已完成合成 Spring Boot 请求负载和离线压缩评估，见性能评估。

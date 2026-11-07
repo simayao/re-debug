@@ -36,6 +36,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     private final JTextField line = new JTextField(5);
     private final JComboBox<HistorySession.Scope> scope = new JComboBox<>(HistorySession.Scope.values());
     private HistorySession session;
+    private HistorySessionController controller;
     private List<FrameSnapshot> displayed = List.of();
     private SwingWorker<?, ?> worker;
     private SwingWorker<?, ?> variableWorker;
@@ -92,10 +93,19 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         position.setBorder(BorderFactory.createEmptyBorder(3, 6, 5, 6));
         position.addPropertyChangeListener("text", event -> position.setToolTipText(position.getText()));
         heading.add(position);
+        JScrollPane headingScroll = new JScrollPane(heading, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER) {
+            @Override public Dimension getPreferredSize() {
+                Dimension preferred = super.getPreferredSize();
+                return new Dimension(preferred.width, Math.min(preferred.height, 80));
+            }
+        };
+        headingScroll.setBorder(BorderFactory.createEmptyBorder());
         exception.setBorder(BorderFactory.createEmptyBorder(4, 6, 6, 6));
         exception.setVisible(false);
-        heading.add(exception);
-        add(heading, BorderLayout.NORTH);
+        JPanel header = new JPanel(new BorderLayout());
+        header.add(headingScroll, BorderLayout.CENTER);
+        header.add(exception, BorderLayout.SOUTH);
+        add(header, BorderLayout.NORTH);
         setMinimumSize(new Dimension(220, 180));
         frames.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         stack.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
@@ -132,23 +142,16 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         provenance.setBorder(BorderFactory.createEmptyBorder(3, 6, 5, 6));
         values.add(provenance, BorderLayout.NORTH);
         values.add(ReDebugUi.scroll(variables), BorderLayout.CENTER);
-        JSplitPane lower = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, ReDebugUi.section("Call stack", ReDebugUi.scroll(stack)), ReDebugUi.section("Variables", values));
-        lower.setResizeWeight(0.35);
-        lower.setBorder(BorderFactory.createEmptyBorder());
-        lower.getLeftComponent().setMinimumSize(new Dimension(90, 60));
-        values.setMinimumSize(new Dimension(120, 60));
-        lower.setPreferredSize(new Dimension(320, 200));
         ReDebugBundle.tab(timeline, "Snapshots", ReDebugUi.scroll(frames));
         ReDebugUi.readOnly(differences); differences.setLineWrap(true); differences.setWrapStyleWord(true);
         ReDebugBundle.text(differences, "Use Captured differences in Filters and debug navigation to compare snapshots.");
         ReDebugBundle.tab(timeline, "Changes", ReDebugUi.scroll(differences));
         ReDebugBundle.tab(timeline, "Variable timeline", variableTimeline);
         timeline.addChangeListener(event -> { if (timeline.getSelectedIndex() == 1) loadDifferences(); });
-        JSplitPane body = new JSplitPane(JSplitPane.VERTICAL_SPLIT, timeline, lower);
-        body.setBorder(BorderFactory.createEmptyBorder());
-        body.setResizeWeight(0.5);
-        body.getTopComponent().setPreferredSize(new Dimension(320, 130));
-        body.getTopComponent().setMinimumSize(new Dimension(100, 70));
+        PaneGroup body = new PaneGroup(false, true);
+        body.addPane("Snapshot timeline", timeline);
+        body.addPane("Call stack", ReDebugUi.scroll(stack));
+        body.addPane("Variables", values);
         add(body, BorderLayout.CENTER);
         JPanel foot = new JPanel(new BorderLayout());
         ReDebugUi.readOnly(diagnostics); diagnostics.setLineWrap(true); diagnostics.setWrapStyleWord(true);
@@ -164,7 +167,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         add(foot, BorderLayout.SOUTH);
         frames.addListSelectionListener(event -> {
             if (!updating && !event.getValueIsAdjusting() && session != null && frames.getSelectedValue() != null) {
-                cancelWork(); session.select(frames.getSelectedValue()); render();
+                cancelWork(); controller.update(history -> history.select(frames.getSelectedValue()));
             }
         });
         stack.addListSelectionListener(event -> {
@@ -208,7 +211,9 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
             @Override protected void done() {
                 if (closed || token != version || isCancelled()) return;
                 try {
-                    session = get(); worker = null;
+                    controller = new HistorySessionController(get());
+                    controller.onChange(view -> { session = controller.copy(); render(); });
+                    session = controller.copy(); worker = null;
                     ReDebugBundle.raw(diagnostics, String.join("\n", session.index.trace.diagnostics));
                     loaded.accept(session.index.trace);
                     render();
@@ -224,7 +229,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     }
     void reset() {
         exception.setVisible(false); ReDebugBundle.raw(exception, "");
-        cancelWork(); variableTimeline.reset(); session = null; displayed = List.of(); source.clear(); selectedCall.accept(0L);
+        cancelWork(); variableTimeline.reset(); if (controller != null) { controller.close(); controller = null; } session = null; displayed = List.of(); source.clear(); selectedCall.accept(0L);
         updating = true;
         try {
             frames.setModel(new FramesModel(displayed)); stackModel.clear();
@@ -237,6 +242,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     }
     private void cancelWork() {
         version++;
+        if (controller != null) controller.cancelTransform();
         variableTimeline.cancel();
         if (worker != null) { worker.cancel(true); worker = null; }
         if (variableWorker != null) { variableWorker.cancel(true); variableWorker = null; }
@@ -249,9 +255,9 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         if (session == null) return;
         cancelWork();
         List<FrameSnapshot> before = session.visible();
-        if (!session.jump(id)) { ReDebugBundle.text(position, "Snapshot #%s was not captured; position unchanged", id); return; }
+        if (session.index.get(id) == null) { ReDebugBundle.text(position, "Snapshot #%s was not captured; position unchanged", id); return; }
+        controller.update(history -> history.jump(id));
         boolean expanded = before != session.visible();
-        render();
         if (expanded) ReDebugBundle.text(position, "Jump cleared filters; showing entire request");
     }
     private void jumpFromField() {
@@ -261,14 +267,13 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     void selectCall(CallNode call) {
         if (session == null || call == null) return;
         cancelWork();
-        if (session.selectCall(call.callId)) { ReDebugBundle.raw(filter, ""); ReDebugBundle.raw(line, ""); }
-        render();
+        controller.update(history -> history.selectCall(call.callId));
     }
-    void observe(long callId) { if (session != null) { cancelWork(); session.observe(callId); render(); } }
-    void move(int delta) { if (session != null) { cancelWork(); session.move(delta); render(); } }
-    void first() { if (session != null) { cancelWork(); session.first(); render(); } }
-    void last() { if (session != null) { cancelWork(); session.last(); render(); } }
-    void back() { if (session != null) { cancelWork(); session.back(); ReDebugBundle.raw(filter, ""); ReDebugBundle.raw(line, ""); render(); } }
+    void observe(long callId) { if (session != null) { cancelWork(); controller.update(history -> history.observe(callId)); } }
+    void move(int delta) { if (session != null) { cancelWork(); controller.update(history -> history.move(delta)); } }
+    void first() { if (session != null) { cancelWork(); controller.update(HistorySession::first); } }
+    void last() { if (session != null) { cancelWork(); controller.update(HistorySession::last); } }
+    void back() { if (session != null) { cancelWork(); controller.update(HistorySession::back); } }
     void changeScope(HistorySession.Scope value) {
         transform(copy -> copy.setScope(value));
     }
@@ -283,18 +288,8 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     private void transform(Consumer<HistorySession> operation) {
         if (session == null) return;
         cancelWork();
-        HistorySession copy = session.copy();
-        long token = version;
         ReDebugBundle.text(position, "Filtering recorded snapshots...");
-        SwingWorker<HistorySession, Void> task = new SwingWorker<>() {
-            @Override protected HistorySession doInBackground() { operation.accept(copy); return copy; }
-            @Override protected void done() {
-                if (closed || token != version || isCancelled()) return;
-                try { session = get(); worker = null; render(); }
-                catch (Exception exception) { loadFailure(exception); }
-            }
-        };
-        worker = task; task.execute();
+        controller.transform(operation, this::loadFailure);
     }
 
     private void render() {

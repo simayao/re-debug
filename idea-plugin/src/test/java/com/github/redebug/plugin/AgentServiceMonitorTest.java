@@ -61,12 +61,35 @@ public class AgentServiceMonitorTest {
         }
     }
 
+    @Test public void slowServiceDoesNotBlockOtherResultsAndFinalOrderIsStable() throws Exception {
+        Path root = temporary.newFolder().toPath();
+        Fixture slow = service(root, "Slow", "slow", false), fast = service(root, "Fast", "fast", false);
+        slow.release = new java.util.concurrent.CountDownLatch(1);
+        java.util.List<String> progress = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var task = executor.submit(AgentServiceMonitor.command(List.of(slow.endpoint, fast.endpoint), settings(), "disarm", item -> {
+                progress.add(item.endpoint().name());
+                if (item.endpoint().equals(fast.endpoint)) slow.release.countDown();
+            }));
+            List<AgentServiceMonitor.Result> results = task.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(List.of("Fast", "Slow"), progress);
+            assertEquals(slow.endpoint, results.get(0).endpoint());
+            assertEquals(fast.endpoint, results.get(1).endpoint());
+            assertTrue(results.stream().allMatch(AgentServiceMonitor.Result::success));
+        } finally { slow.release.countDown(); executor.shutdownNow(); }
+    }
+
     private static RecorderSettings.Data settings() { RecorderSettings.Data data = new RecorderSettings.Data(); data.token = "test-token"; return data; }
     private Fixture service(Path root, String name, String instance, boolean busy) throws Exception {
         Fixture fixture = new Fixture(); fixture.identity = instance; fixture.state = busy ? "recording" : "idle";
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0); servers.add(server);
         fixture.endpoint = new AgentEndpoint(ProcessHandle.current().pid(), server.getAddress().getPort(), instance, name, name + "-module", name + "Application");
         server.createContext("/", exchange -> {
+            if (fixture.release != null && exchange.getRequestURI().getPath().equals("/disarm")) {
+                try { fixture.release.await(4, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); exchange.close(); return; }
+            }
             String expected = exchange.getRequestHeaders().getFirst("X-ReDebug-Instance");
             int code = 200;
             if (!fixture.token.equals(exchange.getRequestHeaders().getFirst("X-ReDebug-Token"))) code = 403;
@@ -89,6 +112,7 @@ public class AgentServiceMonitorTest {
     }
     private static class Fixture {
         AgentEndpoint endpoint; volatile String identity, state, filter, token = "test-token";
+        volatile java.util.concurrent.CountDownLatch release;
         final AtomicInteger arms = new AtomicInteger();
     }
 }

@@ -104,7 +104,7 @@ final class HistoryIndex {
         }
         @Override public String toString() {
             return "#" + callId + " " + (call == null ? "[missing]" : call.label() + " · " + call.threadLabel())
-                + " · " + ReDebugBundle.message(kind);
+                + " · " + HistoryText.message(kind);
         }
     }
 }

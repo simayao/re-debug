@@ -36,7 +36,15 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
             JButton refresh = button(panel.component(), "Refresh local recordings");
             assertNotNull(refresh);
             HistorySession beforeRefresh = panel.history().session();
-            refresh.doClick(); awaitLoaded(panel, beforeRefresh);
+            refresh.doClick();
+            for (int i = 0; i < 30; i++) { PlatformTestUtil.dispatchAllEventsInIdeEventQueue(); Thread.sleep(10); }
+            assertSame(beforeRefresh, panel.history().session());
+            panel.history().jump(5);
+            HistorySession beforeSearch = panel.history().session();
+            field(panel.component(), "Search recordings").setText("post");
+            for (int i = 0; i < 30; i++) { PlatformTestUtil.dispatchAllEventsInIdeEventQueue(); Thread.sleep(10); }
+            assertSame(beforeSearch, panel.history().session());
+            assertEquals(5, panel.history().session().cursor().snapshotId);
             for (String name : new String[]{"Record next request", "Stop recording", "Check Agent", "Resend HTTP request", "Record + resend HTTP request"}) {
                 JButton hiddenOnlineButton = button(panel.component(), name);
                 assertNotNull(hiddenOnlineButton);
@@ -51,10 +59,27 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
             JTextField search = field(panel.component(), "Search recordings");
             assertNotNull(search);
             search.setText("no-such-recording");
+            long searchDeadline = System.nanoTime() + 5_000_000_000L;
+            while (panel.history().session() != null && System.nanoTime() < searchDeadline) {
+                PlatformTestUtil.dispatchAllEventsInIdeEventQueue(); Thread.sleep(10);
+            }
             assertNull(panel.history().session());
             assertFalse(button(panel.component(), "Open in IDEA Debugger").isEnabled());
             search.setText("post"); awaitLoaded(panel);
             assertEquals(2, panel.history().session().cursor().snapshotId);
+            assertEquals(0, onlineCalls.get());
+            Path newRecording = Files.createDirectories(root.resolve("two"));
+            for (String file : new String[]{"metadata.properties", "recording.json", "calls.jsonl"})
+                Files.copy(recording.resolve(file), newRecording.resolve(file));
+            Files.writeString(newRecording.resolve("snapshots.jsonl"), "{\"snapshotId\":7,\"callId\":1,\"line\":12,\"stack\":[1]}\n");
+            Path broken = Files.createDirectories(root.resolve("broken"));
+            Files.writeString(broken.resolve("recording.json"), "invalid manifest");
+            HistorySession beforeNew = panel.history().session();
+            button(panel.component(), "View new recordings").doClick();
+            awaitLoaded(panel, beforeNew);
+            assertEquals(7, panel.history().session().cursor().snapshotId);
+            assertEquals("", search.getText());
+            assertTrue(button(panel.component(), "Unreadable recordings: 1").isVisible());
             assertEquals(0, onlineCalls.get());
             panel.component().setSize(480, 820);
             PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
@@ -79,6 +104,41 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
                 for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
         }
+    }
+    public void testSettingsFeedbackDoesNotPersistDraftAndClearsAfterSaving() throws Exception {
+        ReDebugToolWindowFactory.ReDebugPanel panel = new ReDebugToolWindowFactory.ReDebugPanel(getProject());
+        try {
+            RecorderSettings.Data settings = RecorderSettings.getInstance(getProject()).data();
+            int originalPort = settings.controlPort;
+            JTextField port = field(panel.component(), "Control port");
+            assertNotNull(port);
+            port.setText("70000");
+            awaitCondition(() -> "error".equals(port.getClientProperty("JComponent.outline")));
+            assertEquals(originalPort, settings.controlPort);
+            port.setText("63344");
+            awaitCondition(() -> labelWithText(panel.component(), "Unsaved settings changes"));
+            assertEquals(originalPort, settings.controlPort);
+            button(panel.component(), "Save settings").doClick();
+            assertEquals(63344, settings.controlPort);
+            assertTrue(labelWithText(panel.component(), "No unsaved settings changes"));
+            assertNull(port.getClientProperty("JComponent.outline"));
+        } finally { panel.close(); }
+    }
+    private static void awaitCondition(java.util.function.BooleanSupplier condition) throws Exception {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (System.nanoTime() < deadline) {
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            if (condition.getAsBoolean()) return;
+            Thread.sleep(10);
+        }
+        fail("UI condition did not become true");
+    }
+    private static boolean labelWithText(Container parent, String text) {
+        for (Component child : parent.getComponents()) {
+            if (child instanceof JLabel label && text.equals(label.getText())) return true;
+            if (child instanceof Container nested && labelWithText(nested, text)) return true;
+        }
+        return false;
     }
     private static void awaitLoaded(ReDebugToolWindowFactory.ReDebugPanel panel) throws Exception { awaitLoaded(panel, null); }
     private static void awaitLoaded(ReDebugToolWindowFactory.ReDebugPanel panel, HistorySession previous) throws Exception {

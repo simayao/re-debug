@@ -285,6 +285,18 @@ public final class Recorder {
         return scope != null && !scope.recording.closed && !scope.recording.budgetExhausted;
     }
 
+    /** Called by injected line hooks before allocating arrays or boxing local variables. */
+    public static boolean mayCaptureLine(MethodScope scope, int line) {
+        return isCapturing(scope) && SnapshotProbe.mayMatch(scope.className, scope.methodName, line);
+    }
+
+    /** Reserve a sampled line before injected code allocates names, values and boxed locals. */
+    public static boolean shouldCaptureSampledLine(MethodScope scope, int line) {
+        if (!mayCaptureLine(scope, line) || !scope.recording.config.captureLines) return false;
+        if (line < 0 || scope.recording.config.lineSnapshotInterval == 1) return true;
+        return scope.recording.sampleLine(scope);
+    }
+
     public static void methodExit(MethodScope scope, Throwable failure) {
         methodExit(scope, null, failure);
     }
@@ -297,6 +309,12 @@ public final class Recorder {
     public static void line(MethodScope scope, int line, String[] names, Object[] values) {
         if (scope == null || scope.recording == null) return;
         scope.recording.snapshot(scope, line, names, values);
+    }
+
+    /** Called only after shouldCaptureSampledLine accepted this visit. */
+    public static void lineSampled(MethodScope scope, int line, String[] names, Object[] values) {
+        if (scope == null || scope.recording == null) return;
+        scope.recording.snapshotSampled(scope, line, names, values);
     }
 
     public static AsyncToken captureAsync() {
@@ -711,6 +729,20 @@ public final class Recorder {
         synchronized void snapshot(MethodScope scope, int line, String[] names, Object[] values) {
             if (!canCapture()) return;
             if (!config.captureLines || (line >= 0 && scope.lineVisits++ % config.lineSnapshotInterval != 0)) return;
+            writeSnapshot(scope, line, names, values);
+        }
+
+        synchronized boolean sampleLine(MethodScope scope) {
+            return canCapture() && config.captureLines && scope.lineVisits++ % config.lineSnapshotInterval == 0;
+        }
+
+        synchronized void snapshotSampled(MethodScope scope, int line, String[] names, Object[] values) {
+            if (!canCapture() || !config.captureLines) return;
+            writeSnapshot(scope, line, names, values);
+        }
+
+        private void writeSnapshot(MethodScope scope, int line, String[] names, Object[] values) {
+            if (!SnapshotProbe.allow(scope.className, scope.methodName, line)) return;
             long snapshotId = sequence.incrementAndGet();
             String event = RecordingWriter.snapshotJson(new SnapshotEvent(snapshotId, scope.callId, line,
                 System.nanoTime() - startedNanos, new ArrayList<Long>(callStacks.get()), names, values));
@@ -761,6 +793,7 @@ public final class Recorder {
         private static List<String> stack(AgentConfig config) {
             if (config.stackMode != AgentConfig.StackMode.FULL) return null;
             StackTraceElement[] stack = Thread.currentThread().getStackTrace();
+            if (config.projectOnly) return config.projectClasses.filterStack(stack);
             List<String> values = new ArrayList<String>(stack.length);
             for (StackTraceElement element : stack) {
                 String className = element.getClassName();

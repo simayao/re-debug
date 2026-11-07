@@ -86,8 +86,10 @@ tasks.assemble {
 }
 
 tasks.withType(Test).configureEach {
+    inputs.property('redebug.test.javaExecutable', providers.systemProperty('redebug.test.javaExecutable').orElse('default'))
     dependsOn tasks.fatAgentJar
     doFirst {
+        if (System.getProperty('redebug.test.javaExecutable')) systemProperty 'redebug.test.javaExecutable', System.getProperty('redebug.test.javaExecutable')
         systemProperty 'redebug.test.agentJar', tasks.fatAgentJar.archiveFile.get().asFile.absolutePath
         systemProperty 'redebug.test.classpath', sourceSets.test.runtimeClasspath.asPath
         systemProperty 'redebug.test.hostAsm', configurations.hostAsmFixture.singleFile.absolutePath

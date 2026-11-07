@@ -37,6 +37,7 @@ final class InstrumentationPreparation {
             List<Class<?>> batch = new ArrayList<>();
             for (Class<?> type : instrumentation.getAllLoadedClasses()) {
                 if (!config.includes(type.getName()) || type.isInterface() || type.isAnnotation() || type.isArray()) continue;
+                if (!config.projectClasses.accepts(type)) continue;
                 if (!instrumentation.isModifiableClass(type)) { skipped++; continue; }
                 batch.add(type);
                 if (batch.size() == 32) { retransform(batch); batch.clear(); }
@@ -55,6 +56,46 @@ final class InstrumentationPreparation {
         if (batch.isEmpty()) return;
         instrumentation.retransformClasses(batch.toArray(new Class<?>[0])); completed += batch.size();
     }
+    /** Update the optional method inclusion for one explicitly requested class. */
+    static synchronized void setDynamicProbe(String owner, String method) throws java.io.IOException {
+        InstrumentationPreparation value = current;
+        if (value == null) throw new java.io.IOException("Instrumentation is unavailable");
+        if (owner != null && (!value.config.includes(owner) || value.config.excludesMethod(owner, method)))
+            throw new java.io.IOException("Class outside configured packages or method explicitly excluded");
+        if (owner != null && !value.config.captureLines) throw new java.io.IOException("Agent was started without line snapshots");
+        if (value.phase.equals("preparing") || value.phase.equals("failed")) throw new java.io.IOException("Instrumentation preparation is not ready");
+        LineTraceTransformer.DynamicTarget previous = value.transformer.dynamicTarget();
+        LineTraceTransformer.DynamicTarget next = owner != null && !value.config.includesMethod(owner, method)
+            ? new LineTraceTransformer.DynamicTarget(owner, method) : null;
+        if ((previous == null && next == null) || (previous != null && next != null && previous.matches(next.owner, next.method))) return;
+        if (value.phase.equals("unprepared")) { value.transformer.setDynamicTarget(next); return; }
+        List<Class<?>> targets = new ArrayList<Class<?>>();
+        for (Class<?> type : value.instrumentation.getAllLoadedClasses()) {
+            String name = type.getName();
+            if ((previous == null || !previous.owner.equals(name)) && (next == null || !next.owner.equals(name))) continue;
+            if (!value.config.projectClasses.accepts(type)) continue;
+            if (!value.instrumentation.isModifiableClass(type)) throw new java.io.IOException("Target class cannot be retransformed: " + name);
+            targets.add(type);
+            if (targets.size() > 64) throw new java.io.IOException("Too many class-loader instances for the target");
+        }
+        if (!targets.isEmpty() && !value.instrumentation.isRetransformClassesSupported()) throw new java.io.IOException("JVM does not support class retransformation");
+        Class<?>[] classes = targets.toArray(new Class<?>[targets.size()]);
+        long failures = PerformanceDiagnostics.failures.sum();
+        value.transformer.setDynamicTarget(next);
+        try {
+            if (classes.length > 0) value.instrumentation.retransformClasses(classes);
+            if (PerformanceDiagnostics.failures.sum() != failures) throw new java.io.IOException("Instrumentation reported a transformation failure");
+        } catch (Throwable failure) {
+            value.transformer.setDynamicTarget(previous);
+            long rollbackFailures = PerformanceDiagnostics.failures.sum();
+            try {
+                if (classes.length > 0) value.instrumentation.retransformClasses(classes);
+                if (PerformanceDiagnostics.failures.sum() != rollbackFailures) throw new java.io.IOException("Rollback transformation reported a failure");
+            } catch (Throwable rollback) { PerformanceDiagnostics.failure("dynamic probe rollback", rollback); throw new java.io.IOException("Dynamic instrumentation failed and rollback failed", rollback); }
+            throw new java.io.IOException("Dynamic instrumentation failed", failure);
+        }
+    }
+
     static String state(String recorderState) {
         InstrumentationPreparation value = current;
         return value != null && (value.phase.equals("preparing") || value.phase.equals("failed")) ? value.phase : recorderState;

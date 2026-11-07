@@ -8,7 +8,9 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 final class ControlServer {
     private ControlServer() {}
@@ -17,16 +19,22 @@ final class ControlServer {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", config.controlPort), 0);
             server.createContext("/status", new Handler(config, "status"));
+            server.createContext("/recordings", new RecordingTransfer(config, false));
+            server.createContext("/recording-file", new RecordingTransfer(config, true));
             server.createContext("/start", new Handler(config, "start"));
             server.createContext("/stop", new Handler(config, "stop"));
             server.createContext("/arm", new Handler(config, "arm"));
             server.createContext("/prepare", new Handler(config, "prepare"));
+            server.createContext("/snapshot-probe", new Handler(config, "snapshot-probe"));
+            server.createContext("/snapshot-probe-clear", new Handler(config, "snapshot-probe-clear"));
             server.createContext("/disarm", new Handler(config, "disarm"));
-            server.setExecutor(Executors.newSingleThreadExecutor(runnable -> {
+            ThreadPoolExecutor workers = new ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>(), runnable -> {
                 Thread thread = new Thread(runnable, "redebug-control");
                 thread.setDaemon(true);
                 return thread;
-            }));
+            });
+            workers.allowCoreThreadTimeOut(true);
+            server.setExecutor(workers);
             server.start();
             publishEndpoint(config, server.getAddress().getPort());
             return server;
@@ -87,7 +95,26 @@ final class ControlServer {
                 return;
             }
 
-            if ("prepare".equals(action)) {
+            if ("status".equals(action)) { respond(exchange, 200, statusJson()); return; }
+            // Instrumentation and recording state transitions were previously serialized by the server.
+            synchronized (config) { handleMutation(exchange); }
+        }
+
+        private void handleMutation(HttpExchange exchange) throws IOException {
+            if ("snapshot-probe".equals(action)) {
+                try {
+                    String owner = exchange.getRequestHeaders().getFirst("X-ReDebug-Probe-Class");
+                    String method = exchange.getRequestHeaders().getFirst("X-ReDebug-Probe-Method");
+                    int line = Integer.parseInt(exchange.getRequestHeaders().getFirst("X-ReDebug-Probe-Line"));
+                    long hits = Long.parseLong(exchange.getRequestHeaders().getFirst("X-ReDebug-Probe-Hits"));
+                    long seconds = Long.parseLong(exchange.getRequestHeaders().getFirst("X-ReDebug-Probe-Seconds"));
+                    SnapshotProbe.installManaged(owner, method, line, hits, seconds);
+                } catch (IllegalArgumentException invalid) { respond(exchange, 400, "{\"error\":\"invalid_probe\"}"); return; }
+                catch (IOException unavailable) { respond(exchange, 409, "{\"error\":\"dynamic_probe_unavailable\",\"message\":\"" + escape(unavailable.getMessage()) + "\"}"); return; }
+            } else if ("snapshot-probe-clear".equals(action)) {
+                try { SnapshotProbe.clearManaged(); }
+                catch (IOException unavailable) { respond(exchange, 409, "{\"error\":\"dynamic_probe_unavailable\",\"message\":\"" + escape(unavailable.getMessage()) + "\"}"); return; }
+            } else if ("prepare".equals(action)) {
                 InstrumentationPreparation.prepare();
             } else if ("arm".equals(action) || "start".equals(action)) {
                 if (!InstrumentationPreparation.prepare()) { respond(exchange, 409, statusJson()); return; }
@@ -117,7 +144,7 @@ final class ControlServer {
                 + "\",\"agentVersion\":\"" + escape(ReDebugAgent.version())
                 + "\",\"serviceName\":\"" + escape(config.runName)
                 + "\",\"mainClass\":\"" + escape(config.mainClass) + "\",\"module\":\"" + escape(config.moduleName)
-                + "\",\"capabilities\":[\"requestFilter\",\"correlatedReplay\",\"prepareInstrumentation\",\"continuousRecording\"],\"state\":\"" + InstrumentationPreparation.state(Recorder.status()) + "\",\"lastRecording\":\""
+                + "\",\"capabilities\":[\"requestFilter\",\"correlatedReplay\",\"prepareInstrumentation\",\"continuousRecording\",\"jvmMetrics\",\"recordingTransfer\",\"snapshotProbe\",\"dynamicMethodProbe\"],\"state\":\"" + InstrumentationPreparation.state(Recorder.status()) + "\",\"lastRecording\":\""
                 + escape(Recorder.lastRecording()) + "\",\"pendingAsync\":" + Recorder.pendingAsync()
                 + ",\"inFlight\":" + Recorder.inFlight() + ",\"maxConcurrentRecordings\":" + config.maxConcurrentRecordings
                 + ",\"completedRecordings\":" + Recorder.completedRecordings() + ",\"failedRecordings\":" + Recorder.failedRecordings()
@@ -126,6 +153,8 @@ final class ControlServer {
                 + ",\"skippedAdmissions\":" + Recorder.skippedAdmissions() + ",\"timedOutAdmissions\":" + Recorder.timedOutAdmissions()
                 + ",\"admissionPolicy\":\"" + config.admissionPolicy + "\",\"admissionWaitMillis\":" + config.admissionWaitMillis
                 + ",\"interruptedAdmissions\":" + Recorder.interruptedAdmissions()
+                + ",\"snapshotProbe\":" + SnapshotProbe.json()
+                + ",\"jvmMetrics\":" + JvmMetrics.json()
                 + ",\"lastError\":\"" + escape(InstrumentationPreparation.error().isEmpty() ? (Recorder.lastError().isEmpty() ? PerformanceDiagnostics.error() : Recorder.lastError()) : InstrumentationPreparation.error()) + "\",\"instrumentation\":" + PerformanceDiagnostics.json() + ",\"preparation\":" + InstrumentationPreparation.json() + "}";
         }
 

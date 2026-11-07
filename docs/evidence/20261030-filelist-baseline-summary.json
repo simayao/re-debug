@@ -1,0 +1,97 @@
+{
+  "java_version": "openjdk version \"17.0.15\" 2025-04-15 LTS\nOpenJDK Runtime Environment Microsoft-11369864 (build 17.0.15+6-LTS)\nOpenJDK 64-Bit Server VM Microsoft-11369864 (build 17.0.15+6-LTS, mixed mode, sharing)",
+  "agent_sha256": "7a97567da77c2400774ea35131351e3fd08fcf06dbf87435ebedfb0138dcaa45",
+  "sample_app_sha256": "29e9b20eb73864b19abfdfaee57cbfbdc263061833ba5c663ddcebcd288d4cfc",
+  "requests_per_round": 200,
+  "warmup_per_round": 20,
+  "workers": 4,
+  "seed": 262,
+  "summary": {
+    "baseline": {
+      "rounds": 3,
+      "median_requests_per_second": 3070.06,
+      "median_p95_latency_ms": 2.057,
+      "median_process_cpu_ms": 381.926,
+      "median_allocated_bytes_surviving_threads": 8171176,
+      "gc_collections_per_round": [
+        2,
+        1,
+        1
+      ],
+      "gc_ms_per_round": [
+        6,
+        4,
+        5
+      ]
+    },
+    "idle": {
+      "rounds": 3,
+      "median_requests_per_second": 4115.93,
+      "median_p95_latency_ms": 1.424,
+      "median_process_cpu_ms": 224.201,
+      "median_allocated_bytes_surviving_threads": 8568528,
+      "gc_collections_per_round": [
+        0,
+        0,
+        0
+      ],
+      "gc_ms_per_round": [
+        0,
+        0,
+        0
+      ]
+    },
+    "methods": {
+      "rounds": 3,
+      "median_requests_per_second": 899.69,
+      "median_p95_latency_ms": 11.124,
+      "median_process_cpu_ms": 926.867,
+      "median_allocated_bytes_surviving_threads": 29214064,
+      "gc_collections_per_round": [
+        1,
+        1,
+        1
+      ],
+      "gc_ms_per_round": [
+        4,
+        3,
+        4
+      ]
+    },
+    "sampled": {
+      "rounds": 3,
+      "median_requests_per_second": 930.47,
+      "median_p95_latency_ms": 15.603,
+      "median_process_cpu_ms": 789.021,
+      "median_allocated_bytes_surviving_threads": 54680832,
+      "gc_collections_per_round": [
+        1,
+        1,
+        1
+      ],
+      "gc_ms_per_round": [
+        4,
+        4,
+        4
+      ]
+    },
+    "lines": {
+      "rounds": 3,
+      "median_requests_per_second": 879.27,
+      "median_p95_latency_ms": 17.364,
+      "median_process_cpu_ms": 918.789,
+      "median_allocated_bytes_surviving_threads": 55611344,
+      "gc_collections_per_round": [
+        1,
+        1,
+        1
+      ],
+      "gc_ms_per_round": [
+        5,
+        3,
+        4
+      ]
+    }
+  },
+  "limits": "Local synthetic sample, fresh JVMs and uncontrolled OS cache. Allocations include only surviving thread IDs; heap is before/after, not peak; CPU/GC include recording drain and metrics collection."
+}

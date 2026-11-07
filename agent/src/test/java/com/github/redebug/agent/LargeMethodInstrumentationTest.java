@@ -24,10 +24,10 @@ final class LargeMethodInstrumentationTest {
         assertNotNull(enhanced, diagnostics.toString("UTF-8"));
         ClassNode type = new ClassNode();
         new ClassReader(enhanced).accept(type, 0);
-        assertTrue(hasRecorderCall(type, "normal", "line"));
+        assertTrue(hasRecorderCall(type, "normal", "lineSampled"));
         assertTrue(hasRecorderCall(type, "dense", "methodEnter"));
         assertTrue(hasRecorderCall(type, "dense", "methodExit"));
-        assertFalse(hasRecorderCall(type, "dense", "line"));
+        assertFalse(hasRecorderCall(type, "dense", "lineSampled"));
         assertFalse(hasRecorderCall(type, "nearLimit", "methodEnter"));
         String log = diagnostics.toString("UTF-8");
         assertTrue(log.contains("dense()I"), log);
