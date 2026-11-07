@@ -20,6 +20,8 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
     private final Project project;
     private final JavaDebugRules rules = new JavaDebugRules();
     private final Map<XDebugSession, String> sessions = new IdentityHashMap<>();
+    private final Map<XDebugSession, PauseStamp> pauses = new IdentityHashMap<>();
+    private record PauseStamp(com.intellij.xdebugger.frame.XSuspendContext context, String id, java.util.concurrent.atomic.AtomicBoolean consumed) {}
     IdeaDebugTools(Project project) { this.project = project; }
     @Override public JsonArray tools() {
         JsonArray tools = new JsonArray();
@@ -33,7 +35,8 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
         add(tools, "idea_debug_remove_rule", "Cancel/remove an automatic mutation rule. Completed and failed records can also be removed.", "rule:string");
         add(tools, "idea_debug_remove_breakpoint", "Remove a Java line breakpoint at file and 1-based line.", "file:string,line:integer");
         add(tools, "idea_debug_frames", "Read paused session frames and local variables without invoking target methods. frame is a zero-based index.", "session:string,frame:integer");
-        add(tools, "idea_debug_control", "Control an existing Java session: pause, resume, step_over, step_into, step_out. Actions return immediately; poll sessions for completion.", "session:string,action:string");
+        add(tools, "idea_debug_reset_frame", "Reset (drop) a selected live Java stack frame and all frames above it, leaving its caller paused at the invocation. Requires pause and threadId from a fresh idea_debug_frames response. Does not undo heap, database or HTTP side effects; popped finally blocks are not executed. Then force_step_into, read fresh frames, change parameters with set_variable, and resume to rerun the method.", "session:string,frame:integer,pause:string,threadId:string");
+        add(tools, "idea_debug_control", "Control an existing Java session: pause, resume, step_over, step_into, force_step_into, step_out. Actions return immediately; poll sessions for completion.", "session:string,action:string");
         add(tools, "idea_agent_targets", "Discover running ReDebug Agents for this project.", "");
         add(tools, "idea_agent_status", "Read Agent status and snapshot probe state.", "instance:string");
         add(tools, "idea_agent_arm", "Record the next matching HTTP request with the Agent.", "instance:string,method:string,path:string");
@@ -66,6 +69,7 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
                 if (!value.getAsJsonPrimitive().isNumber()) throw new IllegalArgumentException(key + " must be an integer");
             }
         }
+        if (name.equals("idea_debug_reset_frame")) return resetFrame(args);
         if (name.equals("idea_debug_set_variable")) return setVariable(args);
         if (name.equals("idea_debug_add_rule")) {
             var debugProcess = edt(() -> ((JavaDebugProcess) session(text(args, "session")).getDebugProcess()).getDebuggerSession().getProcess());
@@ -79,7 +83,7 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
             if (project.isDisposed()) throw new IllegalStateException("Project is closed");
             switch (name) {
                 case "idea_debug_sessions": {
-                    JsonArray result = new JsonArray(); List<XDebugSession> active = active(); sessions.keySet().retainAll(active);
+                    JsonArray result = new JsonArray(); List<XDebugSession> active = active(); sessions.keySet().retainAll(active); pauses.keySet().retainAll(active);
                     for (XDebugSession session : active) {
                         JsonObject item = new JsonObject(); item.addProperty("session", sessions.computeIfAbsent(session, ignored -> UUID.randomUUID().toString()));
                         item.addProperty("name", session.getSessionName()); item.addProperty("suspended", session.isSuspended());
@@ -119,12 +123,64 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
                 case "idea_debug_control": {
                     XDebugSession session = session(text(args, "session")); String action = text(args, "action");
                     if (!action.equals("pause") && !session.isSuspended()) throw new IllegalStateException("Session must be suspended");
-                    switch (action) { case "pause": session.pause(); break; case "resume": session.resume(); break; case "step_over": session.stepOver(false); break; case "step_into": session.stepInto(); break; case "step_out": session.stepOut(); break; default: throw new IllegalArgumentException("Unknown debugger action"); }
+                    switch (action) { case "pause": session.pause(); break; case "resume": session.resume(); break; case "step_over": session.stepOver(false); break; case "step_into": session.stepInto(); break; case "force_step_into": session.forceStepInto(); break; case "step_out": session.stepOut(); break; default: throw new IllegalArgumentException("Unknown debugger action"); }
                     return new JsonPrimitive("accepted");
                 }
                 default: throw new IllegalArgumentException("Unknown tool: " + name);
             }
         });
+    }
+    private PauseStamp pause(XDebugSession session) {
+        if (!session.isSuspended() || session.getSuspendContext() == null) throw new IllegalStateException("Session must be suspended");
+        PauseStamp stamp = pauses.get(session);
+        if (stamp == null || stamp.context() != session.getSuspendContext() || stamp.consumed().get()) {
+            stamp = new PauseStamp(session.getSuspendContext(), UUID.randomUUID().toString(), new java.util.concurrent.atomic.AtomicBoolean());
+            pauses.put(session, stamp);
+        }
+        return stamp;
+    }
+    private record ResetResult(JsonObject output, com.intellij.xdebugger.frame.XSuspendContext context) {}
+    private JsonElement resetFrame(JsonObject args) throws Exception {
+        XDebugSession session = edt(() -> session(text(args, "session")));
+        PauseStamp stamp = edt(() -> pause(session));
+        if (!stamp.id().equals(text(args, "pause"))) throw new IllegalStateException("Stale pause token; read frames again before resetting");
+        int index = args.get("frame").getAsInt();
+        if (index < 0 || index >= 100) throw new IllegalArgumentException("frame must be 0..99");
+        var debugger = ((JavaDebugProcess) session.getDebugProcess()).getDebuggerSession();
+        CompletableFuture<ResetResult> result = new CompletableFuture<>();
+        debugger.getProcess().getManagerThread().invoke(new DebuggerCommandImpl() {
+            @Override protected void action() {
+                if (result.isCancelled()) return;
+                try {
+                    if (!session.isSuspended() || session.getSuspendContext() != stamp.context() || stamp.consumed().get()) throw new IllegalStateException("Suspension changed; read frames again");
+                    var context = debugger.getContextManager().getContext();
+                    var thread = context.getThreadProxy();
+                    if (thread == null || !Long.toString(thread.getThreadReference().uniqueID()).equals(text(args, "threadId"))) throw new IllegalStateException("Selected thread changed; read frames again");
+                    String reason = JavaFrameReset.unavailable(thread, index);
+                    if (reason != null) throw new IllegalArgumentException(reason);
+                    if (context.getSuspendContext() == null || context.getSuspendContext().isResumed() || context.getSuspendContext().isEvaluating()) throw new IllegalStateException("Thread is not available for reset");
+                    JsonObject output = new JsonObject(); output.addProperty("status", "reset"); output.addProperty("droppedFrames", index + 1);
+                    output.add("method", JavaFrameReset.location(thread.frame(index).location()));
+                    output.add("caller", JavaFrameReset.location(thread.frame(index + 1).location()));
+                    if (!stamp.consumed().compareAndSet(false, true)) throw new IllegalStateException("Pause already used; read frames again");
+                    thread.popFrames(thread.frame(index));
+                    debugger.getProcess().getSuspendManager().popFrame(context.getSuspendContext());
+                    output.addProperty("next", "Read frames again, force_step_into the method, then set_variable on its parameters before continuing. Caller local changes alone may not change saved invocation arguments.");
+                    result.complete(new ResetResult(output, debugger.getProcess().getSuspendManager().getPausedContext()));
+                } catch (Exception failure) { result.completeExceptionally(failure); }
+            }
+            @Override protected void commandCancelled() { result.completeExceptionally(new IllegalStateException("Debug session changed")); }
+        });
+        try {
+            ResetResult reset = result.get(10, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!edt(() -> session.isSuspended() && session.getSuspendContext() == reset.context())) {
+                if (session.isStopped() || System.nanoTime() >= deadline) throw new IllegalStateException("Frames were reset, but IDEA has not published the refreshed pause yet; read frames again");
+                Thread.sleep(10);
+            }
+            return reset.output();
+        }
+        catch (TimeoutException | InterruptedException failure) { result.cancel(false); throw failure; }
     }
     private JsonElement setVariable(JsonObject args) throws Exception {
         XDebugSession session = edt(() -> session(text(args, "session")));
@@ -177,24 +233,25 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
     }
     private JsonElement frames(JsonObject args) throws Exception {
         XDebugSession session = edt(() -> session(text(args, "session")));
+        PauseStamp stamp = edt(() -> pause(session));
         int index = args.get("frame").getAsInt(); if (index < 0 || index >= 100) throw new IllegalArgumentException("frame must be 0..99");
         var debugger = ((JavaDebugProcess) session.getDebugProcess()).getDebuggerSession();
         CompletableFuture<JsonElement> result = new CompletableFuture<>();
         debugger.getProcess().getManagerThread().invoke(new DebuggerCommandImpl() {
             @Override protected void action() {
                 try {
-                    if (!session.isSuspended()) throw new IllegalStateException("Session is running; pause it first");
+                    if (!session.isSuspended() || session.getSuspendContext() != stamp.context() || stamp.consumed().get()) throw new IllegalStateException("Suspension changed; read frames again");
                     var context = debugger.getContextManager().getContext(); var thread = context.getThreadProxy();
                     if (thread == null) throw new IllegalStateException("No suspended thread selected in IDEA");
                     JsonObject output = new JsonObject(); JsonArray frames = new JsonArray();
                     int count = Math.min(thread.frameCount(), 100);
-                    for (int i = 0; i < count; i++) { var location = thread.frame(i).location(); JsonObject frame = new JsonObject(); frame.addProperty("frame", i); frame.addProperty("class", location.declaringType().name()); frame.addProperty("method", location.method().name()); frame.addProperty("line", location.lineNumber()); frames.add(frame); }
+                    for (int i = 0; i < count; i++) { var location = thread.frame(i).location(); JsonObject frame = new JsonObject(); frame.addProperty("frame", i); frame.addProperty("class", location.declaringType().name()); frame.addProperty("method", location.method().name()); frame.addProperty("line", location.lineNumber()); String resetReason = JavaFrameReset.unavailable(thread, i); frame.addProperty("canReset", resetReason == null); if (resetReason != null) frame.addProperty("resetUnavailable", resetReason); frames.add(frame); }
                     output.add("frames", frames); if (index >= count) throw new IllegalArgumentException("Frame index out of range");
                     StackFrameProxyImpl frame = thread.frame(index); JsonObject variables = new JsonObject();
                     java.util.concurrent.atomic.AtomicInteger remaining = new java.util.concurrent.atomic.AtomicInteger(200);
                     try { for (var variable : frame.visibleVariables()) { if (variables.size() >= 100) break; variables.add(variable.name(), value(frame.getValue(variable), 2, remaining)); } }
                     catch (com.intellij.debugger.engine.evaluation.EvaluateException missing) { output.addProperty("variablesUnavailable", missing.getMessage()); }
-                    variables.add("this", value(frame.thisObject(), 2, remaining)); output.add("variables", variables); output.addProperty("thread", thread.name()); result.complete(output);
+                    variables.add("this", value(frame.thisObject(), 2, remaining)); output.add("variables", variables); output.addProperty("thread", thread.name()); output.addProperty("threadId", Long.toString(thread.getThreadReference().uniqueID())); output.addProperty("pause", stamp.id()); result.complete(output);
                 } catch (Exception failure) { result.completeExceptionally(failure); }
             }
             @Override protected void commandCancelled() { result.completeExceptionally(new IllegalStateException("Debug session changed")); }

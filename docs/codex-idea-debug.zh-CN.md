@@ -25,7 +25,8 @@ Codex 配置格式见 [官方 MCP 文档](https://learn.chatgpt.com/docs/extend/
 | `idea_debug_set_condition` | 设置或清除已有 Java 行断点的条件 |
 | `idea_debug_set_variable` | 修改暂停帧中的局部变量、参数、实例字段或数组元素 |
 | `idea_debug_add_rule` / `idea_debug_rules` / `idea_debug_remove_rule` | 安装、查询、取消按条件赋值的自动规则 |
-| `idea_debug_control` | pause、resume、step_over、step_into、step_out |
+| `idea_debug_reset_frame` | 重置指定在线 Java 栈帧及其上方调用，返回调用者暂停位置 |
+| `idea_debug_control` | pause、resume、step_over、step_into、force_step_into、step_out |
 | `idea_agent_targets` / `idea_agent_status` | 当前项目发现的 ReDebug Agent 及其状态 |
 | `idea_agent_arm` | 按 HTTP method/path 录制下一次请求 |
 | `idea_agent_install_probe` / `idea_agent_clear_probe` | 安装或移除有次数、寿命限制的动态快照探针 |
@@ -85,6 +86,32 @@ Agent 探针要求目标程序已携带 ReDebug Agent，并在项目录制目录
 - `idea_debug_rules` 返回 `waiting_class`、`armed`、`evaluating`、`completed`、`failed`、`expired`、`session_stopped` 等状态，以及 `hits`、`applications`、`lastChange` 和错误。类尚未加载时规则等待类加载。
 - `idea_debug_remove_rule` 的参数为 `{"rule":"规则 ID"}`。取消仅停止以后的命中，不回滚已完成的赋值。关闭目标调试会话、停止 MCP 或关闭项目会清理自动规则的调试请求；规则不会写入源码或持久化到下次启动。
 
+## Reset Frame → 修改输入 → 重新执行
+
+可以让 Codex 执行：
+
+> 读取当前调用栈，重置 calculate 对应的帧，重新进入 calculate，把参数 input 改为 7，再继续执行并确认结果。报告重置前后位置和已发生的对象字段变化。
+
+正确顺序为：
+
+1. 调用 `idea_debug_frames`，取得最新帧列表、`pause` 和 `threadId`。帧索引从 0 开始；每帧的 `canReset` 和 `resetUnavailable` 表示是否可重置及原因。
+2. 调用 `idea_debug_reset_frame`。参数示例：
+
+   ```json
+   {"session":"会话 ID","frame":1,"pause":"最新暂停标识","threadId":"最新线程 ID"}
+   ```
+
+   工具丢弃指定帧及其上方调用，等待 IDEA 更新暂停上下文后，返回 `droppedFrames`、被重置的 `method` 和保留的 `caller`。重置后停在调用者的调用位置。
+3. 再次读取帧列表，丢弃旧的帧索引和暂停标识。调用 `idea_debug_control`，使用 `action="force_step_into"` 重新进入目标方法，等待会话暂停并确认目标方法和位置。
+4. 在重新进入的方法第 0 帧，通过 `idea_debug_set_variable` 修改参数，再读取确认。
+5. 通过 `resume` 或单步重新执行，验证返回值或后续断点上的状态。
+
+**必须在重新进入后修改被调用方法的参数。** JVM 出栈后会恢复该次调用保存的操作数；只修改调用者的局部变量，不一定能改变再次调用使用的参数。
+
+仅支持仍在当前选中暂停线程栈中的在线 Java 帧。过期的 `pause`、线程切换、最底层帧、越界帧、跨 native 帧以及不支持 popFrames 的 JVM 会被拒绝。重置会使旧栈帧失效；历史快照仍然只读。
+
+此操作采用 JVM popFrames 语义：**不会回滚堆对象、静态字段、数据库或 HTTP 等副作用，出栈路径中的 finally 块不会执行**。它也不会重置自动规则的执行次数；已完成的一次性规则不会因此重新启用。使用前应确认目标方法适合再次执行。参见 [IDEA Reset Frame 说明](https://www.jetbrains.com/help/idea/altering-the-program-s-execution-flow.html#drop_frame) 和 [JDI popFrames 契约](https://docs.oracle.com/en/java/javase/17/docs/api/jdk.jdi/com/sun/jdi/ThreadReference.html#popFrames(com.sun.jdi.StackFrame))。
+
 ## 验证记录
 
 基础接入版本在 IDEA 2023.1.5 平台测试环境、JDK 17 下完成：插件全部 108 项测试通过，插件 ZIP 构建成功；Agent 快照探针相关 10 项测试通过。
@@ -127,3 +154,21 @@ Agent 探针要求目标程序已携带 ReDebug Agent，并在项目录制目录
 5. 删除规则和断点，通过界面停止 MCP 和测试 JVM，并检查监听端口已关闭。
 
 本机原始调用记录位于 `/tmp/redebug-codex-mutation-20261107/mutation-evidence.json`。最终插件 ZIP 的 SHA-256 为 `6cf1821cad8619ee9cba6e49a4d44e92b452c02a3a347f6a593497339fa4f0df`。
+
+
+### Reset Frame 流程验收（2026-11-07）
+
+本版本提供 **17 个 MCP 工具**。全部 **115 项插件测试通过**，无失败、错误或跳过，插件 ZIP 构建通过。
+
+`IdeaFrameResetTest` 经真实 HTTP MCP 启动 Java 子进程，分别重置第 0 帧和第 1 帧，验证返回调用者、暂停标识更新、重新进入后的参数修改、结果从 6 变为 14，以及上层方法重执行造成的对象计数保留并增加。测试同时覆盖旧暂停标识、错误线程、最底层和负索引的拒绝，旧暂停标识不能重复执行重置。
+
+最终插件 ZIP 已安装到本机 **IDEA 2026.2.1 / IU-262.9437.185** 的独立测试配置，目标 JVM 为 **OpenJDK 24.0.1**。桌面验收完成：
+
+- 在 inner 方法暂停，input=3，result=6，state.executions=1。
+- 重置 calculate 所在的第 1 帧，丢弃 2 个帧，停回 main 的调用行；state.executions 仍为 1。
+- 拒绝复用旧 pause 标识的请求。
+- force_step_into 重新进入 calculate，将 input 改为 7，再继续到 inner，读到 result=14、state.executions=2。
+- 返回 main 后，读到 result=14、state.observed=7；IDEA 原生 Variables 面板也显示 result=14。
+- 通过界面停止 MCP 和测试进程，并确认端口关闭、测试 JVM 结束。
+
+桌面原始调用证据位于 `/tmp/redebug-codex-mutation-20261107/reset-evidence.json`，包含 20 次成功工具调用。最终 ZIP 的 SHA-256 为 `1a081377c3a1cce79b7dec0d68049e381063a85b2e18af38dc1163acab331c70`。
