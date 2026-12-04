@@ -1,0 +1,169 @@
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+
+plugins {
+    id 'java'
+    id 'org.jetbrains.intellij' version '1.17.1'
+}
+
+dependencies {
+    implementation project(':standalone:core')
+    testImplementation 'junit:junit:4.13.2'
+    implementation 'com.google.code.gson:gson:2.11.0'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+intellij {
+    version = providers.gradleProperty('platformVersion').get()
+    type = 'IC'
+    plugins = ['com.intellij.java']
+    intellijRepository = 'https://www.jetbrains.com/intellij-repository'
+    updateSinceUntilBuild = false
+}
+
+def marketplace = [
+    code: providers.gradleProperty('marketplaceProductCode'),
+    date: providers.gradleProperty('marketplaceReleaseDate'),
+    release: providers.gradleProperty('marketplaceReleaseVersion'),
+    email: providers.gradleProperty('marketplaceSupportEmail')
+].collectEntries { key, value -> [(key): value.getOrElse('')] }
+
+patchPluginXml {
+    sinceBuild = '231'
+    untilBuild = ''
+    inputs.properties(marketplace)
+    if (marketplace.values().any { !it.isEmpty() }) {
+        pluginDescription = '''Record and inspect Spring MVC requests in your IDE.
+            <ul>
+              <li>Record a single request, then inspect method calls, exceptions, and captured variables in saved history.</li>
+              <li>Open a recorded line in the native debugger or explicitly resend a request.</li>
+              <li>Start continuous recording across requests with ReDebug Pro.</li>
+            </ul>'''
+        doLast {
+            if (!(marketplace.code ==~ /P[A-Z]{3,14}/)
+                    || !(marketplace.date ==~ /[0-9]{8}/)
+                    || !(marketplace.release ==~ /[1-9][0-9]{0,9}/)
+                    || (!marketplace.email.isEmpty() && !(marketplace.email ==~ /[^\s@]+@[^\s@]+\.[^\s@]+/))
+                    || !(project.version.toString() ==~ /[0-9]+\.[0-9]+\.[0-9]+/)) {
+                throw new GradleException('Marketplace packaging requires a Product Code, release date, release version and a stable pluginVersion. A support email override must be a valid address.')
+            }
+            LocalDate.parse(marketplace.date, DateTimeFormatter.BASIC_ISO_DATE)
+            def descriptor = destinationDir.file('plugin.xml').get().asFile
+            def xml = new XmlParser().parse(descriptor)
+            if (!marketplace.email.isEmpty()) {
+                xml.vendor[0].attributes().put('email', marketplace.email)
+            }
+            xml.appendNode('product-descriptor', [
+                code: marketplace.code,
+                'release-date': marketplace.date,
+                'release-version': marketplace.release,
+                optional: 'true'
+            ])
+            descriptor.setText(groovy.xml.XmlUtil.serialize(xml), 'UTF-8')
+        }
+    }
+}
+
+tasks.named('processResources') {
+    inputs.property('marketplaceProductCode', marketplace.code)
+    doLast {
+        def productCode = new File(destinationDir, 'com/github/redebug/plugin/marketplace-product-code.txt')
+        if (marketplace.code.isEmpty()) {
+            if (productCode.exists() && !productCode.delete()) {
+                throw new GradleException('Could not remove the previous Marketplace product code.')
+            }
+        } else {
+            productCode.parentFile.mkdirs()
+            productCode.setText(marketplace.code, 'UTF-8')
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('buildSearchableOptions') {
+    enabled = false
+}
+
+// A history debug session retains plugin frame/value classes until its tab is closed.
+// Restart the sandbox after rebuilding instead of attempting an unsafe dynamic unload.
+tasks.named('runIde') {
+    autoReloadPlugins = false
+}
+
+['prepareSandbox', 'prepareTestingSandbox'].each { sandboxTask ->
+    tasks.named(sandboxTask) {
+        dependsOn project(':agent').tasks.named('fatAgentJar')
+        from(project(':agent').tasks.named('fatAgentJar')) {
+            into "${intellij.pluginName.get()}/lib"
+            rename { 'redebug-agent.jar' }
+        }
+    }
+}
+
+// The agent is shipped once, as <plugin>/lib/redebug-agent.jar (see prepareSandbox).
+// Embedding it in processResources as well doubled the distribution size.
+tasks.named('buildPlugin') {
+    dependsOn project(':agent').tasks.named('fatAgentJar')
+}
+
+tasks.named('prepareSandbox') {
+    from(rootProject.file('LICENSE')) {
+        into intellij.pluginName.get()
+    }
+}
+
+// Offline browser integration: record in an isolated JVM, then inspect after it exits.
+dependencies {
+    testImplementation project(':agent')
+    testImplementation 'com.h2database:h2:2.2.224'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.debugOptions.debugLevel = 'source,lines,vars'
+}
+
+tasks.withType(Test).configureEach {
+    dependsOn project(':agent').tasks.named('fatAgentJar')
+    def springSample = providers.gradleProperty('redebugSpringSample')
+    if (!springSample.isPresent()) exclude '**/IdeaSpringRequestDebugTest.class'
+    else {
+        inputs.file(springSample)
+        systemProperty 'redebug.spring.sample', springSample.get()
+        systemProperty 'redebug.spring.clients', providers.gradleProperty('redebugSpringClients').getOrElse('')
+        systemProperty 'redebug.spring.source', rootProject.file('sample-app/src/main/java/com/github/redebug/sample/BrowserScenarioController.java').absolutePath
+    }
+    doFirst {
+        systemProperty 'redebug.ui.testLanguage', 'en'
+        systemProperty 'redebug.live.javac', javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(17) }.get().executablePath.asFile.absolutePath
+        systemProperty 'redebug.history.agentJar', project(':agent').tasks.named('fatAgentJar').get().archiveFile.get().asFile.absolutePath
+        systemProperty 'redebug.history.classpath', project(':agent').tasks.named('fatAgentJar').get().archiveFile.get().asFile.absolutePath + File.pathSeparator + sourceSets.test.runtimeClasspath.asPath
+    }
+}
+
+// Validate installed IDEs without downloading their distributions.
+// Example: -PverifierIdePaths='/path/to/ideaIC|/Applications/IntelliJ IDEA.app/Contents'
+tasks.named('runPluginVerifier') {
+    verifierVersion = '1.411'
+    offline = project.gradle.startParameter.offline
+    if (providers.gradleProperty('verifierPath').isPresent()) {
+        verifierPath = providers.gradleProperty('verifierPath').get()
+    }
+    if (providers.gradleProperty('verifierIdePaths').isPresent()) {
+        localPaths = providers.gradleProperty('verifierIdePaths').get().split('\\|').collect { file(it) }
+    }
+    if (providers.gradleProperty('verifierRuntime').isPresent()) {
+        runtimeDir = providers.gradleProperty('verifierRuntime').get()
+    }
+    if (providers.gradleProperty('verifierLayoutClasspath').isPresent()) {
+        freeArgs.addAll('-missing-layout-classpath-file', providers.gradleProperty('verifierLayoutClasspath').get())
+    }
+}

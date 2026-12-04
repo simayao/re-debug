@@ -1,0 +1,75 @@
+{
+  "recordings": 40,
+  "frames": 840,
+  "source_jsonl_bytes": 248963,
+  "canonical_jsonl_bytes": 248963,
+  "results": [
+    {
+      "block_size": 32,
+      "encoding": "json_zlib",
+      "blocks": 40,
+      "compressed_bytes": 26954,
+      "estimated_index_bytes": 640,
+      "encode_ms": 2.688,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.031,
+      "random_lookup_p95_ms": 0.0318
+    },
+    {
+      "block_size": 32,
+      "encoding": "field_delta_zlib",
+      "blocks": 40,
+      "compressed_bytes": 26435,
+      "estimated_index_bytes": 640,
+      "encode_ms": 13.232,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.0279,
+      "random_lookup_p95_ms": 0.0283
+    },
+    {
+      "block_size": 128,
+      "encoding": "json_zlib",
+      "blocks": 40,
+      "compressed_bytes": 26954,
+      "estimated_index_bytes": 640,
+      "encode_ms": 2.774,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.0315,
+      "random_lookup_p95_ms": 0.032
+    },
+    {
+      "block_size": 128,
+      "encoding": "field_delta_zlib",
+      "blocks": 40,
+      "compressed_bytes": 26435,
+      "estimated_index_bytes": 640,
+      "encode_ms": 13.364,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.0278,
+      "random_lookup_p95_ms": 0.0283
+    },
+    {
+      "block_size": 512,
+      "encoding": "json_zlib",
+      "blocks": 40,
+      "compressed_bytes": 26954,
+      "estimated_index_bytes": 640,
+      "encode_ms": 2.769,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.0315,
+      "random_lookup_p95_ms": 0.0319
+    },
+    {
+      "block_size": 512,
+      "encoding": "field_delta_zlib",
+      "blocks": 40,
+      "compressed_bytes": 26435,
+      "estimated_index_bytes": 640,
+      "encode_ms": 13.386,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.0278,
+      "random_lookup_p95_ms": 0.0282
+    }
+  ],
+  "limitations": "Python zlib in-memory experiment; 16-byte per-block index estimate; not a production file format or Java performance benchmark."
+}

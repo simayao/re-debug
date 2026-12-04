@@ -1,0 +1,9 @@
+allprojects {
+    group = 'com.github.redebug'
+    version = providers.gradleProperty('pluginVersion').get()
+
+    repositories {
+        mavenLocal()
+        mavenCentral()
+    }
+}

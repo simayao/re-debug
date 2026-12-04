@@ -1,0 +1,97 @@
+buildscript {
+    repositories {
+        mavenLocal()
+        mavenCentral()
+    }
+    dependencies {
+        // Shadow 8's default ASM cannot relocate Byte Buddy's multi-release Java 24 classes.
+        classpath 'org.ow2.asm:asm:9.9'
+        classpath 'org.ow2.asm:asm-tree:9.9'
+        classpath 'org.ow2.asm:asm-commons:9.9'
+    }
+}
+
+plugins {
+    id 'java-library'
+    id 'com.github.johnrengelman.shadow' version '8.1.1'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+configurations {
+    hostAsmFixture
+}
+
+dependencies {
+    implementation 'net.bytebuddy:byte-buddy:1.17.8'
+    implementation 'org.ow2.asm:asm:9.9'
+    implementation 'org.ow2.asm:asm-tree:9.9'
+    implementation 'org.ow2.asm:asm-commons:9.9'
+    implementation 'com.google.code.gson:gson:2.11.0'
+    compileOnly 'javax.servlet:javax.servlet-api:4.0.1'
+    compileOnly 'jakarta.servlet:jakarta.servlet-api:6.0.0'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testImplementation 'com.h2database:h2:2.2.224'
+    // Match the framework version used by sample-app for real executor-advice verification.
+    testImplementation 'org.springframework:spring-context:6.1.6'
+    // Deliberately incompatible host ASM to verify the distributed agent's isolation.
+    hostAsmFixture 'org.ow2.asm:asm:7.3.1'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 8
+    options.encoding = 'UTF-8'
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}
+
+tasks.register('fatAgentJar', com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar) {
+    archiveBaseName = 'redebug-agent'
+    archiveClassifier = 'all'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    manifest {
+        attributes(
+            'Premain-Class': 'com.github.redebug.agent.ReDebugAgent',
+            'Agent-Class': 'com.github.redebug.agent.ReDebugAgent',
+            'Implementation-Version': project.version.toString(),
+            'Multi-Release': 'true',
+            'Can-Redefine-Classes': 'false',
+            'Can-Retransform-Classes': 'true'
+        )
+    }
+
+    from sourceSets.main.output
+    configurations = [project.configurations.runtimeClasspath]
+    // Agents share the application's loader: never resolve its ASM/Byte Buddy by accident.
+    relocate 'org.objectweb.asm', 'com.github.redebug.agent.internal.asm'
+    relocate 'net.bytebuddy', 'com.github.redebug.agent.internal.bytebuddy'
+    relocate 'com.google.gson', 'com.github.redebug.agent.internal.gson'
+    mergeServiceFiles()
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', '**/module-info.class', 'module-info.class'
+}
+
+// The plugin and tests consume fatAgentJar; avoid producing a second unisolated agent.
+tasks.named('shadowJar') { enabled = false }
+
+tasks.assemble {
+    dependsOn tasks.fatAgentJar
+}
+
+tasks.withType(Test).configureEach {
+    inputs.property('redebug.test.javaExecutable', providers.systemProperty('redebug.test.javaExecutable').orElse('default'))
+    dependsOn tasks.fatAgentJar
+    doFirst {
+        if (System.getProperty('redebug.test.javaExecutable')) systemProperty 'redebug.test.javaExecutable', System.getProperty('redebug.test.javaExecutable')
+        systemProperty 'redebug.test.agentJar', tasks.fatAgentJar.archiveFile.get().asFile.absolutePath
+        systemProperty 'redebug.test.classpath', sourceSets.test.runtimeClasspath.asPath
+        systemProperty 'redebug.test.hostAsm', configurations.hostAsmFixture.singleFile.absolutePath
+    }
+}

@@ -1,0 +1,75 @@
+{
+  "recordings": 4,
+  "frames": 366,
+  "source_jsonl_bytes": 427114,
+  "canonical_jsonl_bytes": 427087,
+  "results": [
+    {
+      "block_size": 32,
+      "encoding": "json_zlib",
+      "blocks": 13,
+      "compressed_bytes": 23975,
+      "estimated_index_bytes": 208,
+      "encode_ms": 3.663,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.1666,
+      "random_lookup_p95_ms": 0.326
+    },
+    {
+      "block_size": 32,
+      "encoding": "field_delta_zlib",
+      "blocks": 13,
+      "compressed_bytes": 22220,
+      "estimated_index_bytes": 208,
+      "encode_ms": 11.558,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.1442,
+      "random_lookup_p95_ms": 0.2512
+    },
+    {
+      "block_size": 128,
+      "encoding": "json_zlib",
+      "blocks": 6,
+      "compressed_bytes": 18490,
+      "estimated_index_bytes": 96,
+      "encode_ms": 4.059,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.6212,
+      "random_lookup_p95_ms": 1.1072
+    },
+    {
+      "block_size": 128,
+      "encoding": "field_delta_zlib",
+      "blocks": 6,
+      "compressed_bytes": 15902,
+      "estimated_index_bytes": 96,
+      "encode_ms": 11.588,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 0.4898,
+      "random_lookup_p95_ms": 1.0361
+    },
+    {
+      "block_size": 512,
+      "encoding": "json_zlib",
+      "blocks": 4,
+      "compressed_bytes": 17008,
+      "estimated_index_bytes": 64,
+      "encode_ms": 4.012,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 1.7982,
+      "random_lookup_p95_ms": 2.0723
+    },
+    {
+      "block_size": 512,
+      "encoding": "field_delta_zlib",
+      "blocks": 4,
+      "compressed_bytes": 14331,
+      "estimated_index_bytes": 64,
+      "encode_ms": 11.945,
+      "random_lookup_samples": 300,
+      "random_lookup_median_ms": 1.4957,
+      "random_lookup_p95_ms": 1.7319
+    }
+  ],
+  "limitations": "Python zlib in-memory experiment; 16-byte per-block index estimate; not a production file format or Java performance benchmark."
+}
