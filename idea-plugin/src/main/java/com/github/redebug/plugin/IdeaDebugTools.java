@@ -18,16 +18,24 @@ import java.util.concurrent.*;
 
 final class IdeaDebugTools implements CodexMcpServer.Backend {
     private final Project project;
+    private final IdeaRecordingTools recordings = new IdeaRecordingTools();
+    private final IdeaApplicationTools applications;
+    private final Semaphore pauseWaiter = new Semaphore(1);
     private final JavaDebugRules rules = new JavaDebugRules();
     private final Map<XDebugSession, String> sessions = new IdentityHashMap<>();
     private final Map<XDebugSession, PauseStamp> pauses = new IdentityHashMap<>();
     private record PauseStamp(com.intellij.xdebugger.frame.XSuspendContext context, String id, java.util.concurrent.atomic.AtomicBoolean consumed) {}
-    IdeaDebugTools(Project project) { this.project = project; }
+    IdeaDebugTools(Project project) { this.project = project; this.applications = new IdeaApplicationTools(project); }
     @Override public JsonArray tools() {
         JsonArray tools = new JsonArray();
+        add(tools, "idea_application_list", "List this project's Spring Boot and Java Application run configurations and IDEA-managed processes, including ones started manually in IDEA.", "");
+        add(tools, "idea_application_start", "Start an existing local IDEA application configuration in a mode returned by idea_application_list: run, debug, or redebug. Use the configuration ID from idea_application_list. The request is asynchronous; list applications and debug sessions to check progress.", "configuration:string,mode:string");
+        add(tools, "idea_application_wait_for_listener", "Wait for an exact IDEA-managed process to publish its ReDebug Agent and for the specified loopback HTTP(S) port to accept TCP connections. Returns Agent instance and PID. TCP availability alone does not prove application health.", "process:string,url:string,timeoutMs?:integer");
+        add(tools, "idea_application_stop", "Stop the exact IDEA-managed application process listed by idea_application_list. The request is asynchronous.", "process:string");
+        add(tools, "idea_debug_wait_for_pause", "Wait for an IDEA Java session to suspend. Pass afterPause from the previous pause when stepping or resuming. timeoutMs defaults to 5000 and accepts 0..10000. Returns paused, timeout, or stopped.", "session:string,afterPause?:string,timeoutMs?:integer");
         add(tools, "idea_debug_sessions", "List live Java debug sessions in this IDEA project.", "");
         add(tools, "idea_debug_breakpoints", "List Java line breakpoints in this project.", "");
-        add(tools, "idea_debug_add_breakpoint", "Set a Java line breakpoint. File must be inside this project; line is 1-based.", "file:string,line:integer");
+        add(tools, "idea_debug_add_breakpoint", "Set a Java line breakpoint. File must be inside this project; line is 1-based. threadOnly keeps other JVM threads running when a new breakpoint hits.", "file:string,line:integer,threadOnly?:boolean");
         add(tools, "idea_debug_set_condition", "Set or clear a Java condition on an existing line breakpoint. An empty condition clears it. Java conditions can invoke target methods.", "file:string,line:integer,condition:string");
         add(tools, "idea_debug_set_variable", "Change a visible local/parameter, instance field path or array element in a suspended frame. value is a primitive/string/char/null literal or an existing variable path; no method calls. Returns before/after values.", "session:string,frame:integer,target:string,value:string");
         add(tools, "idea_debug_add_rule", "In one Java debug session, at the exact class/method/source line, evaluate a Java boolean condition and assign target=value on a match, then automatically continue. once defaults true; seconds defaults 300 (1..3600). Java conditions may invoke target methods. Failure disables the rule and keeps the event paused. Does not alter ordinary breakpoints.", "session:string,class:string,method:string,line:integer,condition:string,target:string,value:string,once?:boolean,seconds?:integer");
@@ -39,9 +47,12 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
         add(tools, "idea_debug_control", "Control an existing Java session: pause, resume, step_over, step_into, force_step_into, step_out. Actions return immediately; poll sessions for completion.", "session:string,action:string");
         add(tools, "idea_agent_targets", "Discover running ReDebug Agents for this project.", "");
         add(tools, "idea_agent_status", "Read Agent status and snapshot probe state.", "instance:string");
-        add(tools, "idea_agent_arm", "Record the next matching HTTP request with the Agent.", "instance:string,method:string,path:string");
+        add(tools, "idea_agent_arm", "Record the next matching HTTP request with the Agent.", "instance:string,method:string,path:string,requestId?:string");
         add(tools, "idea_agent_install_probe", "Install a bounded dynamic snapshot probe. line=-1 captures method events. Requires an application launched with the ReDebug Agent.", "instance:string,class:string,method:string,line:integer,hits:integer,seconds:integer");
         add(tools, "idea_agent_clear_probe", "Clear the selected Agent snapshot probe.", "instance:string");
+        add(tools, "idea_recording_list", "Find local recordings by exact service, HTTP method, URL path, status, or debug request ID. Returns up to 50 newest matches.", "service?:string,method?:string,path?:string,status?:integer,requestId?:string");
+        add(tools, "idea_recording_summary", "Read captured failures and slow calls for one recording, with last captured snapshot IDs.", "recording:string");
+        add(tools, "idea_recording_snapshot", "Read one recorded snapshot by ID, including recorded source location and bounded variable previews.", "recording:string,snapshot:string");
         return tools;
     }
     private static void add(JsonArray tools, String name, String description, String fields) {
@@ -69,6 +80,22 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
                 if (!value.getAsJsonPrimitive().isNumber()) throw new IllegalArgumentException(key + " must be an integer");
             }
         }
+        if (name.equals("idea_application_wait_for_listener")) {
+            String process = text(args, "process");
+            int timeout = args.has("timeoutMs") ? args.get("timeoutMs").getAsInt() : 5000;
+            if (timeout < 100 || timeout > 10000) throw new IllegalArgumentException("timeoutMs must be 100..10000");
+            JsonObject managed = edt(() -> applications.process(process));
+            if (!managed.has("pid") || !"running".equals(managed.get("state").getAsString()))
+                throw new IllegalStateException("IDEA process has no active local PID");
+            var settings = RecorderSettings.getInstance(project);
+            AgentEndpoint endpoint = LocalApplicationReadiness.await(managed.get("pid").getAsLong(),
+                edt(settings::outputDirectoryPath), java.net.URI.create(text(args, "url")), java.time.Duration.ofMillis(timeout));
+            JsonObject result = new JsonObject();
+            result.addProperty("instance", endpoint.instance());
+            result.addProperty("pid", endpoint.pid());
+            return result;
+        }
+        if (name.equals("idea_debug_wait_for_pause")) return waitForPause(args);
         if (name.equals("idea_debug_reset_frame")) return resetFrame(args);
         if (name.equals("idea_debug_set_variable")) return setVariable(args);
         if (name.equals("idea_debug_add_rule")) {
@@ -77,11 +104,18 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
         }
         if (name.equals("idea_debug_rules")) return rules.list();
         if (name.equals("idea_debug_remove_rule")) return rules.remove(text(args, "rule"));
+        if (name.startsWith("idea_recording_")) {
+            var settings = RecorderSettings.getInstance(project);
+            return recordings.call(edt(settings::outputDirectoryPath), name, args);
+        }
         if (name.startsWith("idea_agent_")) return agent(name, args);
         if (name.equals("idea_debug_frames")) return frames(args);
         return edt(() -> {
             if (project.isDisposed()) throw new IllegalStateException("Project is closed");
             switch (name) {
+                case "idea_application_list": return applications.list();
+                case "idea_application_start": return applications.start(text(args, "configuration"), text(args, "mode"));
+                case "idea_application_stop": return applications.stop(text(args, "process"));
                 case "idea_debug_sessions": {
                     JsonArray result = new JsonArray(); List<XDebugSession> active = active(); sessions.keySet().retainAll(active); pauses.keySet().retainAll(active);
                     for (XDebugSession session : active) {
@@ -96,7 +130,7 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
                 case "idea_debug_breakpoints": {
                     JsonArray result = new JsonArray();
                     for (XBreakpoint<?> breakpoint : manager().getAllBreakpoints()) if (breakpoint instanceof XLineBreakpoint<?> line && breakpoint.getType() instanceof JavaLineBreakpointType && inProject(line.getFileUrl())) {
-                        JsonObject item = new JsonObject(); item.addProperty("file", line.getFileUrl()); item.addProperty("line", line.getLine() + 1); item.addProperty("enabled", line.isEnabled()); item.addProperty("condition", line.getCondition()); result.add(item);
+                        JsonObject item = new JsonObject(); item.addProperty("file", line.getFileUrl()); item.addProperty("line", line.getLine() + 1); item.addProperty("enabled", line.isEnabled()); var condition = line.getConditionExpression(); item.addProperty("condition", condition == null ? null : condition.getExpression()); result.add(item);
                     }
                     return result;
                 }
@@ -116,7 +150,11 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
                             if (condition.length() > 4096) throw new IllegalArgumentException("Condition is too long");
                             existing.setCondition(condition.isBlank() ? null : condition);
                         } else if (name.equals("idea_debug_remove_breakpoint")) { if (existing != null) manager().removeBreakpoint(existing); }
-                        else if (existing == null) manager().addLineBreakpoint(type, file.getUrl(), line, type.createBreakpointProperties(file, line));
+                        else if (existing == null) {
+                            var breakpoint = manager().addLineBreakpoint(type, file.getUrl(), line, type.createBreakpointProperties(file, line));
+                            if (args.has("threadOnly") && args.get("threadOnly").getAsBoolean())
+                                breakpoint.setSuspendPolicy(SuspendPolicy.THREAD);
+                        }
                     });
                     return new JsonPrimitive("ok");
                 }
@@ -129,6 +167,46 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
                 default: throw new IllegalArgumentException("Unknown tool: " + name);
             }
         });
+    }
+    private JsonObject waitForPause(JsonObject args) throws Exception {
+        int timeout = args.has("timeoutMs") ? args.get("timeoutMs").getAsInt() : 5000;
+        if (timeout < 0 || timeout > 10000) throw new IllegalArgumentException("timeoutMs must be 0..10000");
+        String afterPause = args.has("afterPause") ? text(args, "afterPause") : null;
+        if (!pauseWaiter.tryAcquire()) throw new IllegalStateException("A pause wait is already active; list sessions or retry");
+        try {
+            XDebugSession target = edt(() -> session(text(args, "session")));
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+            while (true) {
+                JsonObject status = edt(() -> {
+                    JsonObject result = new JsonObject();
+                    if (target.isStopped() || project.isDisposed()) {
+                        result.addProperty("state", "stopped");
+                        return result;
+                    }
+                    if (!target.isSuspended() || target.getSuspendContext() == null) return null;
+                    String currentPause = pause(target).id();
+                    if (currentPause.equals(afterPause)) return null;
+                    result.addProperty("state", "paused");
+                    result.addProperty("pause", currentPause);
+                    XSourcePosition position = target.getCurrentPosition();
+                    if (position != null) {
+                        result.addProperty("file", position.getFile().getPath());
+                        result.addProperty("line", position.getLine() + 1);
+                    }
+                    return result;
+                });
+                if (status != null) return status;
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    JsonObject result = new JsonObject();
+                    result.addProperty("state", "timeout");
+                    return result;
+                }
+                TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(75)));
+            }
+        } finally {
+            pauseWaiter.release();
+        }
     }
     private PauseStamp pause(XDebugSession session) {
         if (!session.isSuspended() || session.getSuspendContext() == null) throw new IllegalStateException("Session must be suspended");
@@ -224,7 +302,13 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
         String response;
         switch (name) {
             case "idea_agent_status": response = client.status(); break;
-            case "idea_agent_arm": response = client.arm(text(args, "method"), text(args, "path"), "", ""); break;
+            case "idea_agent_arm": {
+                String id = args.has("requestId") ? text(args, "requestId") : "";
+                if (args.has("requestId") && !id.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+                    throw new IllegalArgumentException("requestId must be a lowercase UUID sent in X-ReDebug-Request-ID");
+                response = client.arm(text(args, "method"), text(args, "path"), id.isEmpty() ? "" : "X-ReDebug-Request-ID", id);
+                break;
+            }
             case "idea_agent_install_probe": response = client.installProbe(text(args, "class"), text(args, "method"), args.get("line").getAsInt(), args.get("hits").getAsInt(), args.get("seconds").getAsInt()); break;
             case "idea_agent_clear_probe": response = client.clearProbe(); break;
             default: throw new IllegalArgumentException("Unknown tool: " + name);

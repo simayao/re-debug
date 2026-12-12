@@ -38,8 +38,8 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
         this.directory = directory; this.settings = settings; this.save = save; this.status = status;
         JPanel heading = ReDebugUi.stack();
         JPanel actions = ReDebugUi.row();
-        button(actions, "Discover processes", () -> refresh(true));
-        button(actions, "Check Agent", () -> refresh(true));
+        button(actions, "Discover processes", () -> refresh(true, true));
+        button(actions, "Check Agent", () -> refresh(true, true));
         button(actions, "Prepare selected", () -> control("prepare", false));
         button(actions, "Record next request", () -> control(true, false));
         button(actions, "Start continuous recording", () -> control("start", false));
@@ -89,8 +89,16 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
             .mapToObj(row -> model.rows.get(row).endpoint()).toList();
     }
 
-    void refresh(boolean saveFirst) {
-        if (!active || closed || scan != null || (saveFirst && !save.getAsBoolean())) return;
+    void refresh(boolean saveFirst) { refresh(saveFirst, false); }
+
+    /**
+     * User actions restart an in-flight check; the timer must instead skip it, otherwise a
+     * slow service would be cancelled and restarted every auto-refresh interval.
+     */
+    private void refresh(boolean saveFirst, boolean restart) {
+        if (!active || closed || (saveFirst && !save.getAsBoolean())) return;
+        if (scan != null && !restart) return;
+        if (scan != null) { scan.cancel(true); scan = null; }
         final Path root;
         final RecorderSettings.Data snapshot = AgentControlClient.snapshot(settings.get());
         try { root = directory.get(); } catch (RuntimeException invalid) { status.accept(ReDebugBundle.term(invalid.getMessage())); return; }

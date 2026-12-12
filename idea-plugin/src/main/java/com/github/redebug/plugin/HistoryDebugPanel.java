@@ -43,6 +43,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     private SwingWorker<ReDebugBundle.Text, Void> differenceWorker;
     private long version;
     private boolean updating;
+    private final Timer filterDelay = new Timer(250, event -> applyFilter());
     private boolean closed;
 
     HistoryDebugPanel(SourceNavigation source, Consumer<Long> selectedCall) {
@@ -55,22 +56,32 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         banner.setBorder(BorderFactory.createEmptyBorder(2, 6, 4, 6));
         heading.add(banner);
         JPanel actions = new JPanel(new WrappingFlowLayout());
-        button(actions, "First", this::first);
+        JPanel advancedNavigation = new JPanel(new WrappingFlowLayout());
+        button(advancedNavigation, "First", this::first);
         button(actions, "Previous", () -> move(-1));
         button(actions, "Next", () -> move(1));
-        button(actions, "Last", this::last);
-        button(actions, "Back", this::back);
-        actions.add(scope);
+        button(advancedNavigation, "Last", this::last);
+        button(advancedNavigation, "Back", this::back);
+        advancedNavigation.add(scope);
         heading.add(actions);
-        JPanel jump = new JPanel(new WrappingFlowLayout());
-        jump.add(ReDebugUi.label("Snapshot ID", jumpId)); jump.add(jumpId);
-        button(jump, "Jump", this::jumpFromField);
-        button(jump, "Cancel loading", this::cancelLoading);
-        heading.add(jump);
+        actions.add(ReDebugUi.label("Snapshot ID", jumpId)); actions.add(jumpId);
+        button(advancedNavigation, "Cancel loading", this::cancelLoading);
         JPanel search = new JPanel(new WrappingFlowLayout());
         search.add(ReDebugUi.label("Class / method", filter)); search.add(filter);
         search.add(ReDebugUi.label("Line", line)); search.add(line);
-        button(search, "Filter", this::applyFilter);
+        filterDelay.setRepeats(false);
+        var filterListener = new javax.swing.event.DocumentListener() {
+            private void changed() { if (!updating) filterDelay.restart(); }
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent event) { changed(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent event) { changed(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent event) { changed(); }
+        };
+        filter.getDocument().addDocumentListener(filterListener);
+        line.getDocument().addDocumentListener(filterListener);
+        button(search, "Clear filters", () -> {
+            filter.setText("");
+            line.setText("");
+        });
         JPanel debugging = new JPanel(new WrappingFlowLayout());
         JTextField variable = new JTextField(12);
         button(debugging, "Step over", () -> transform(HistorySession::stepOver));
@@ -83,12 +94,13 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         button(debugging, "Next change", () -> { String name = variable.getText(); transform(copy -> copy.nextChange(name)); });
         button(debugging, "Captured differences", this::showDifferences);
         JPanel extra = ReDebugUi.stack();
+        extra.add(advancedNavigation);
         extra.add(search); extra.add(debugging);
         JScrollPane extraScroll = new JScrollPane(extra, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         extraScroll.setBorder(BorderFactory.createEmptyBorder());
         extraScroll.setPreferredSize(new Dimension(320, 140));
         extraScroll.setVisible(false);
-        jump.add(ReDebugUi.disclosure("Filters and debug navigation", extraScroll, heading));
+        actions.add(ReDebugUi.disclosure("Filters and debug navigation", extraScroll, heading));
         heading.add(extraScroll);
         position.setBorder(BorderFactory.createEmptyBorder(3, 6, 5, 6));
         position.addPropertyChangeListener("text", event -> position.setToolTipText(position.getText()));
@@ -96,7 +108,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         JScrollPane headingScroll = new JScrollPane(heading, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER) {
             @Override public Dimension getPreferredSize() {
                 Dimension preferred = super.getPreferredSize();
-                return new Dimension(preferred.width, Math.min(preferred.height, 80));
+                return new Dimension(preferred.width, Math.min(preferred.height, extraScroll.isVisible() ? 200 : 60));
             }
         };
         headingScroll.setBorder(BorderFactory.createEmptyBorder());
@@ -137,6 +149,21 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
             }
         });
         frames.setFixedCellHeight(26); frames.setFixedCellWidth(700);
+        variables.setComponentPopupMenu(new JPopupMenu() {
+            @Override public void show(java.awt.Component owner, int x, int y) {
+                var path = variables.getSelectionPath();
+                FrameSnapshot snapshot = session == null ? null : session.observedSnapshot();
+                if (snapshot == null || path == null || path.getPathCount() != 2) return;
+                int index = variables.getModel().getIndexOfChild(path.getPathComponent(0), path.getLastPathComponent());
+                if (index < 0 || index >= snapshot.variables.size()) return;
+                String name = snapshot.variables.get(index).name;
+                removeAll();
+                JMenuItem next = new JMenuItem(ReDebugBundle.message("Next change"));
+                next.addActionListener(event -> transform(copy -> copy.nextChange(name)));
+                add(next);
+                super.show(owner, x, y);
+            }
+        });
         variables.setRootVisible(false); variables.setShowsRootHandles(true);
         JPanel values = new JPanel(new BorderLayout());
         provenance.setBorder(BorderFactory.createEmptyBorder(3, 6, 5, 6));
@@ -229,6 +256,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
     }
     void reset() {
         exception.setVisible(false); ReDebugBundle.raw(exception, "");
+        filterDelay.stop();
         cancelWork(); variableTimeline.reset(); if (controller != null) { controller.close(); controller = null; } session = null; displayed = List.of(); source.clear(); selectedCall.accept(0L);
         updating = true;
         try {
@@ -264,6 +292,15 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         try { jump(Long.parseLong(jumpId.getText().trim())); }
         catch (NumberFormatException exception) { ReDebugBundle.text(position, "Enter a numeric snapshot ID"); }
     }
+    void openFailure(CallNode failure) {
+        if (session == null) return;
+        CallNode current = session.index.trace.calls.get(failure.callId);
+        if (current == null || !current.failed) return;
+        FrameSnapshot frame = session.index.atOrBefore(current.callId, current.endSequence);
+        if (frame == null) selectCall(current);
+        else jump(frame.snapshotId);
+    }
+
     void selectCall(CallNode call) {
         if (session == null || call == null) return;
         cancelWork();
@@ -278,6 +315,7 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         transform(copy -> copy.setScope(value));
     }
     private void applyFilter() {
+        filterDelay.stop();
         int sourceLine;
         try { sourceLine = line.getText().trim().isEmpty() ? -1 : Integer.parseInt(line.getText().trim()); }
         catch (NumberFormatException exception) { ReDebugBundle.text(position, "Line must be a number"); return; }
@@ -297,13 +335,14 @@ final class HistoryDebugPanel extends JPanel implements AutoCloseable {
         updating = true;
         try {
             scope.setSelectedItem(session.scope());
-            ReDebugBundle.raw(filter, session.filterText());
-            ReDebugBundle.raw(line, session.sourceLine() < 0 ? "" : Integer.toString(session.sourceLine()));
+            if (!filterDelay.isRunning()) ReDebugBundle.raw(filter, session.filterText());
+            if (!filterDelay.isRunning()) ReDebugBundle.raw(line, session.sourceLine() < 0 ? "" : Integer.toString(session.sourceLine()));
             if (displayed != session.visible()) {
                 displayed = session.visible(); frames.setModel(new FramesModel(displayed));
             }
             ReDebugBundle.text(differences, "Use Captured differences to compare the current snapshot with its previous captured state.");
             FrameSnapshot cursor = session.cursor();
+            if (!jumpId.hasFocus()) jumpId.setText(cursor == null ? "" : Long.toString(cursor.snapshotId));
             int row = cursor == null ? -1 : java.util.Collections.binarySearch(displayed, cursor,
                 java.util.Comparator.comparingLong(frame -> frame.snapshotId));
             frames.setSelectedIndex(row >= 0 ? row : -1);

@@ -32,4 +32,34 @@ public final class RecordingRepositoryTest {
         assertEquals(42, trace.frames.get(20L).get(0).line);
         assertTrue(trace.frames.get(20L).get(0).variables.get(0).toString().contains("id = 7"));
     }
+
+    @Test public void findsExactDebugRequestAndReadsItsSnapshot() throws Exception {
+        Path root = temporary.getRoot().toPath();
+        String requestId = "a442d98b-1ddb-4ee2-a887-52786a41f999";
+        for (String id : Arrays.asList("older", "newer")) {
+            Path recording = Files.createDirectory(root.resolve(id));
+            Files.writeString(recording.resolve("recording.json"),
+                "{\"schemaVersion\":2,\"request\":{\"method\":\"GET\",\"url\":\"http://localhost/orders?secret=hidden\"},"
+                    + "\"debugRequestId\":\"" + (id.equals("older") ? requestId : "different") + "\"}");
+            Files.writeString(recording.resolve("calls.jsonl"),
+                "{\"kind\":\"CALL_START\",\"callId\":1,\"className\":\"demo.OrderService\",\"methodName\":\"load\"}\n");
+            Files.writeString(recording.resolve("snapshots.jsonl"),
+                "{\"snapshotId\":2,\"callId\":1,\"line\":42,\"stack\":[1],\"variables\":[{\"name\":\"id\",\"value\":7}]}\n");
+        }
+        var tools = new IdeaRecordingTools();
+        var args = new com.google.gson.JsonObject();
+        args.addProperty("requestId", requestId);
+        var matches = tools.call(root, "idea_recording_list", args).getAsJsonArray();
+        assertEquals(1, matches.size());
+        var match = matches.get(0).getAsJsonObject();
+        assertEquals("older", match.get("recording").getAsString());
+        assertEquals("/orders", match.get("path").getAsString());
+
+        args = new com.google.gson.JsonObject();
+        args.addProperty("recording", "older");
+        args.addProperty("snapshot", "2");
+        var snapshot = tools.call(root, "idea_recording_snapshot", args).getAsJsonObject();
+        assertEquals(42, snapshot.get("line").getAsInt());
+        assertEquals("id = 7", snapshot.getAsJsonArray("variablePreviews").get(0).getAsString());
+    }
 }

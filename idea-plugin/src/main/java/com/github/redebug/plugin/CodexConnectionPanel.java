@@ -9,14 +9,43 @@ final class CodexConnectionPanel extends JPanel {
     CodexConnectionPanel(Project project) {
         super(new BorderLayout(6, 6));
         CodexDebugService service = project.getService(CodexDebugService.class);
-        JTextArea config = new JTextArea("启动本地 MCP 后，将配置加入 Codex 的 config.toml。\n连接后可查看 IDEA Java 调试会话、管理条件断点、读取和修改暂停变量、重置栈帧后重新执行、继续或单步，并设置满足条件后赋值的自动规则。\n服务停止或 IDEA 关闭后连接失效；重启服务后需更新配置。");
+        JTextArea config = new JTextArea();
+        ReDebugBundle.text(config, "codex.intro");
         config.setEditable(false); config.setLineWrap(true); config.setWrapStyleWord(true);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEADING));
-        JButton start = new JButton("启动本地 MCP"), stop = new JButton("停止"), copy = new JButton("复制 Codex 配置");
+        JButton start = ReDebugBundle.button("codex.start"), stop = ReDebugBundle.button("codex.stop"),
+            copy = ReDebugBundle.button("codex.copy");
+        JComboBox<String> client = new JComboBox<>(new String[]{"Claude Code", "Codex"});
+        client.getAccessibleContext().setAccessibleName("MCP client");
+        stop.setEnabled(false);
         copy.setEnabled(false);
-        start.addActionListener(event -> { try { config.setText(service.start()); copy.setEnabled(true); } catch (Exception failure) { config.setText(failure.getMessage()); } });
-        stop.addActionListener(event -> { service.stop(); config.setText("MCP 已停止"); copy.setEnabled(false); });
+        Runnable showConfiguration = () -> {
+            try {
+                String command = client.getSelectedIndex() == 0 ? service.claudeCommand() : service.start();
+                ReDebugBundle.raw(config, command);
+                copy.setEnabled(true);
+            } catch (Exception failure) {
+                ReDebugBundle.raw(config, failure.getMessage());
+                copy.setEnabled(false);
+            }
+        };
+        client.addActionListener(event -> {
+            if (stop.isEnabled()) showConfiguration.run();
+        });
+        start.addActionListener(event -> {
+            try {
+                service.start();
+                start.setEnabled(false);
+                stop.setEnabled(true);
+                showConfiguration.run();
+            }
+            catch (Exception failure) { ReDebugBundle.raw(config, failure.getMessage()); }
+        });
+        stop.addActionListener(event -> {
+            service.stop(); ReDebugBundle.text(config, "codex.stopped"); copy.setEnabled(false);
+            start.setEnabled(true); stop.setEnabled(false);
+        });
         copy.addActionListener(event -> Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(config.getText()), null));
-        actions.add(start); actions.add(stop); actions.add(copy); add(actions, BorderLayout.NORTH); add(new JScrollPane(config), BorderLayout.CENTER);
+        actions.add(client); actions.add(start); actions.add(stop); actions.add(copy); add(actions, BorderLayout.NORTH); add(new JScrollPane(config), BorderLayout.CENTER);
     }
 }

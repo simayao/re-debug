@@ -32,6 +32,10 @@ final class RecordingLibraryPanel extends JPanel implements AutoCloseable {
     private final JButton unreadable = new JButton();
     private List<RecordingSummary> allRecordings = List.of();
 
+    private final JPanel searchActions = new JPanel(new BorderLayout(4, 0));
+    private JButton configureButton;
+    private final JPanel emptyMessage = new JPanel();
+
     RecordingLibraryPanel(Runnable selectionChanged, Consumer<ReDebugBundle.Presentation> status,
                           Consumer<String> errors, Runnable refreshed) {
         super(new BorderLayout());
@@ -53,7 +57,7 @@ final class RecordingLibraryPanel extends JPanel implements AutoCloseable {
         });
         JPanel libraryHeader = new JPanel(new BorderLayout(0, 6));
         libraryHeader.setBorder(BorderFactory.createEmptyBorder(6, 8, 8, 8));
-        libraryHeader.add(recordingCount, BorderLayout.NORTH); libraryHeader.add(search, BorderLayout.CENTER);
+        libraryHeader.add(recordingCount, BorderLayout.NORTH); searchActions.add(search, BorderLayout.CENTER); libraryHeader.add(searchActions, BorderLayout.CENTER);
         unreadable.setVisible(false);
         unreadable.addActionListener(event -> {
             StringBuilder message = new StringBuilder(ReDebugBundle.message("These recordings could not be read. Refresh after the files are repaired or writing finishes."));
@@ -67,7 +71,7 @@ final class RecordingLibraryPanel extends JPanel implements AutoCloseable {
         libraryHeader.add(unreadable, BorderLayout.SOUTH);
         listBody.add(ReDebugUi.scroll(recordingList), "list");
         JPanel empty = new JPanel(new java.awt.GridBagLayout());
-        JPanel message = new JPanel(); message.setLayout(new javax.swing.BoxLayout(message, javax.swing.BoxLayout.Y_AXIS));
+        JPanel message = emptyMessage; message.setLayout(new javax.swing.BoxLayout(message, javax.swing.BoxLayout.Y_AXIS));
         message.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
         emptyTitle.setFont(emptyTitle.getFont().deriveFont(java.awt.Font.BOLD));
         message.add(emptyTitle); message.add(javax.swing.Box.createVerticalStrut(8)); message.add(emptyHelp);
@@ -77,7 +81,90 @@ final class RecordingLibraryPanel extends JPanel implements AutoCloseable {
 
     }
 
+    void configureWith(Runnable configure) {
+        JButton button = configureButton = ReDebugBundle.button("Configure recording");
+        button.addActionListener(event -> configure.run());
+        emptyMessage.add(button);
+    }
+
+    void installActions(JButton refresh, JButton more, java.util.function.Supplier<JPopupMenu> menu, Runnable open) {
+        JPanel actions = ReDebugUi.row();
+        actions.add(refresh);
+        actions.add(more);
+        searchActions.add(actions, BorderLayout.EAST);
+        recordingList.getInputMap().put(KeyStroke.getKeyStroke("ENTER"), "openRecording");
+        recordingList.getActionMap().put("openRecording", new AbstractAction() {
+            @Override public void actionPerformed(java.awt.event.ActionEvent event) { open.run(); }
+        });
+        recordingList.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseClicked(java.awt.event.MouseEvent event) {
+                int row = recordingList.locationToIndex(event.getPoint());
+                if (SwingUtilities.isLeftMouseButton(event) && event.getModifiersEx() == 0
+                    && row >= 0 && recordingList.getCellBounds(row, row).contains(event.getPoint())
+                    && selection().size() == 1) open.run();
+            }
+            @Override public void mousePressed(java.awt.event.MouseEvent event) { selectContextRow(event); }
+            @Override public void mouseReleased(java.awt.event.MouseEvent event) { selectContextRow(event); }
+            private void selectContextRow(java.awt.event.MouseEvent event) {
+                if (!event.isPopupTrigger()) return;
+                int row = recordingList.locationToIndex(event.getPoint());
+                if (row >= 0 && !recordingList.isSelectedIndex(row)
+                    && recordingList.getCellBounds(row, row).contains(event.getPoint()))
+                    recordingList.setSelectedIndex(row);
+            }
+        });
+        recordingList.setComponentPopupMenu(new JPopupMenu() {
+            @Override public void show(java.awt.Component owner, int x, int y) {
+                menu.get().show(owner, x, y);
+            }
+        });
+    }
+
+    void focusList() { recordingList.requestFocusInWindow(); }
+
+    List<RecordingSummary> selection() { return recordingList.getSelectedValuesList(); }
+
+    List<RecordingSummary> traceRecordings(RecordingSummary recording) {
+        String traceId = recording.metadata.getProperty("httpTrace.traceId", "");
+        if (traceId.isEmpty()) return List.of();
+        return allRecordings.stream().filter(candidate -> !candidate.directory.equals(recording.directory)
+            && traceId.equals(candidate.metadata.getProperty("httpTrace.traceId"))).toList();
+    }
+
+    Path browserRecording(String recordingId, String requestId) {
+        List<Path> matches = allRecordings.stream()
+            .filter(summary -> !recordingId.isEmpty()
+                ? recordingId.equals(summary.metadata.getProperty("recording.id"))
+                : !requestId.isEmpty() && requestId.equals(summary.metadata.getProperty("debug.request.id")))
+            .map(summary -> summary.directory).limit(2).toList();
+        return matches.size() == 1 ? matches.get(0) : null;
+    }
+
     RecordingSummary selected() { return recordingList.getSelectedValue(); }
+    boolean revealForNavigation(Path directory) {
+        if (selectForNavigation(directory)) return true;
+        if (allRecordings.stream().noneMatch(recording -> recording.directory.equals(directory))) return false;
+        search.setText("");
+        searchTimer.stop();
+        filterRecordings();
+        return selectForNavigation(directory);
+    }
+
+    boolean selectForNavigation(Path directory) {
+        for (int i = 0; i < recordings.size(); i++) {
+            if (!recordings.get(i).directory.equals(directory)) continue;
+            updatingRecordings = true;
+            try {
+                recordingList.setSelectedIndex(i);
+                recordingList.ensureIndexIsVisible(i);
+            } finally {
+                updatingRecordings = false;
+            }
+            return true;
+        }
+        return false;
+    }
+
     List<Path> selectedDirectories() {
         return recordingList.getSelectedValuesList().stream().map(value -> value.directory).toList();
     }
@@ -141,6 +228,7 @@ final class RecordingLibraryPanel extends JPanel implements AutoCloseable {
             if (query.isEmpty()) ReDebugBundle.text(recordingCount, "%s local recordings", allRecordings.size());
             else ReDebugBundle.text(recordingCount, "%s of %s recordings", recordings.size(), allRecordings.size());
             listCards.show(listBody, recordings.isEmpty() ? "empty" : "list");
+            if (configureButton != null) configureButton.setVisible(allRecordings.isEmpty() && query.isEmpty());
             ReDebugBundle.text(emptyTitle, query.isEmpty() ? "No recordings yet" : "No matching recordings");
             ReDebugBundle.text(emptyHelp, query.isEmpty() ? "Enable the recorder in Settings, then start your application." : "Try a different method, URL, date or recording ID.");
             if (!recordings.isEmpty()) {

@@ -6,18 +6,23 @@ import java.time.Duration;
 
 final class ControllerRequestSupport {
     static HttpRequest request(String method, String url, String headers, String body, String requestId) {
+        return request(method, url, headers, body, requestId, RequestReplayer.REQUEST_TIMEOUT);
+    }
+
+    static HttpRequest request(String method, String url, String headers, String body, String requestId,
+                               Duration timeout) {
         URI uri = URI.create(url.trim());
         RequestReplayer.validateBaseUrl(uri.getScheme() + "://" + uri.getRawAuthority());
         if (uri.getRawUserInfo() != null || uri.getRawFragment() != null || url.contains("{") || url.contains("}"))
-            throw new IllegalArgumentException("请移除 URL 凭据、片段并替换所有路径变量。");
-        HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60));
+            throw new IllegalArgumentException(ReDebugBundle.message("controller.credentials"));
+        HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(timeout);
         for (String line : headers.split("\\R")) {
             if (line.isBlank()) continue;
             int colon = line.indexOf(':');
-            if (colon <= 0) throw new IllegalArgumentException("请求头格式应为 Name: Value");
+            if (colon <= 0) throw new IllegalArgumentException(ReDebugBundle.message("controller.headerFormat"));
             String name = line.substring(0, colon).trim();
             if (name.equalsIgnoreCase("X-ReDebug-Request-ID"))
-                throw new IllegalArgumentException("X-ReDebug-Request-ID 由插件管理。");
+                throw new IllegalArgumentException(ReDebugBundle.message("controller.managedHeader"));
             request.header(name, line.substring(colon + 1).trim());
         }
         if (!requestId.isEmpty()) request.header("X-ReDebug-Request-ID", requestId);

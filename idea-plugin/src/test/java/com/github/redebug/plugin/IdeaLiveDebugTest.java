@@ -64,8 +64,17 @@ public final class IdeaLiveDebugTest extends BasePlatformTestCase {
             assertTrue(frames.toString(), frames.getAsJsonArray("frames").size() > 0);
             assertEquals("42", frames.getAsJsonObject("variables").get("marker").getAsString());
             assertEquals("7", frames.getAsJsonObject("variables").getAsJsonObject("payload").getAsJsonObject("fields").get("CodexDebugTarget$Payload.value").getAsString());
+            JsonObject wait = new JsonObject();
+            wait.addProperty("session", id);
+            wait.add("afterPause", frames.get("pause"));
+            wait.addProperty("timeoutMs", 0);
+            assertEquals("timeout", call(mcp, "idea_debug_wait_for_pause", wait).getAsJsonObject().get("state").getAsString());
             args.addProperty("action", "step_into"); call(mcp, "idea_debug_control", args);
-            pump(() -> live.isSuspended() && live.getCurrentPosition() != null && live.getCurrentPosition().getLine() == 9);
+            wait.addProperty("timeoutMs", 5000);
+            JsonObject paused = call(mcp, "idea_debug_wait_for_pause", wait).getAsJsonObject();
+            assertEquals("paused", paused.get("state").getAsString());
+            assertEquals(10, paused.get("line").getAsInt());
+            assertFalse(frames.get("pause").equals(paused.get("pause")));
             assertEquals("42", call(mcp, "idea_debug_frames", frameArgs).getAsJsonObject().getAsJsonObject("variables").get("input").getAsString());
             args.addProperty("action", "step_over"); call(mcp, "idea_debug_control", args);
             pump(() -> live.isSuspended() && live.getCurrentPosition() != null && live.getCurrentPosition().getLine() == 10);

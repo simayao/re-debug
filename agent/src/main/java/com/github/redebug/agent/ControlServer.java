@@ -27,6 +27,7 @@ final class ControlServer {
             server.createContext("/prepare", new Handler(config, "prepare"));
             server.createContext("/snapshot-probe", new Handler(config, "snapshot-probe"));
             server.createContext("/snapshot-probe-clear", new Handler(config, "snapshot-probe-clear"));
+            server.createContext("/cancel-request", new Handler(config, "cancel-request"));
             server.createContext("/disarm", new Handler(config, "disarm"));
             ThreadPoolExecutor workers = new ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>(), runnable -> {
                 Thread thread = new Thread(runnable, "redebug-control");
@@ -132,6 +133,13 @@ final class ControlServer {
                     respond(exchange, 409, statusJson());
                     return;
                 }
+            } else if ("cancel-request".equals(action)) {
+                String requestId = exchange.getRequestHeaders().getFirst("X-ReDebug-Match-Value");
+                if (!Recorder.validDebugRequestId(requestId)) {
+                    respond(exchange, 400, "{\"error\":\"invalid_request_id\"}");
+                    return;
+                }
+                Recorder.cancelDebugRequest(requestId);
             } else if ("disarm".equals(action) || "stop".equals(action)) {
                 Recorder.disarm();
             }
@@ -146,6 +154,7 @@ final class ControlServer {
                 + "\",\"mainClass\":\"" + escape(config.mainClass) + "\",\"module\":\"" + escape(config.moduleName)
                 + "\",\"capabilities\":[\"requestFilter\",\"correlatedReplay\",\"prepareInstrumentation\",\"continuousRecording\",\"jvmMetrics\",\"recordingTransfer\",\"snapshotProbe\",\"dynamicMethodProbe\"],\"state\":\"" + InstrumentationPreparation.state(Recorder.status()) + "\",\"lastRecording\":\""
                 + escape(Recorder.lastRecording()) + "\",\"pendingAsync\":" + Recorder.pendingAsync()
+                + ",\"activeDebugRequestIds\":" + Recorder.activeDebugRequestIdsJson()
                 + ",\"inFlight\":" + Recorder.inFlight() + ",\"maxConcurrentRecordings\":" + config.maxConcurrentRecordings
                 + ",\"completedRecordings\":" + Recorder.completedRecordings() + ",\"failedRecordings\":" + Recorder.failedRecordings()
                 + ",\"bufferedBytes\":" + Recorder.bufferedBytes() + ",\"maxBufferedBytes\":" + config.maxBufferedBytes

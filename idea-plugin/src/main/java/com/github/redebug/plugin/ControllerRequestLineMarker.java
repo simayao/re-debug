@@ -14,7 +14,7 @@ public final class ControllerRequestLineMarker implements LineMarkerProvider {
         if (endpoints.isEmpty()) return null;
         return new LineMarkerInfo<>(element, element.getTextRange(), AllIcons.Actions.Execute,
             ignored -> ReDebugBundle.message("ReDebug · Invoke HTTP endpoint"), (event, ignored) ->
-                new ControllerRequestDialog(element.getProject(), endpoints).show(),
+                new ControllerRequestDialog(element.getProject(), endpoints, com.intellij.openapi.module.ModuleUtilCore.findModuleForPsiElement(element)).show(),
             com.intellij.openapi.editor.markup.GutterIconRenderer.Alignment.RIGHT,
             () -> ReDebugBundle.message("ReDebug HTTP"));
     }

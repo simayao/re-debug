@@ -12,6 +12,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,8 +158,9 @@ def main():
                 assert json.loads(request(control + "/status", headers=headers)[1])["preparation"]["classesPrepared"] == prepared["preparation"]["classesPrepared"]
             print("PASS: lazy startup had zero enhanced business classes; loaded classes prepared once before arming", flush=True)
         control, headers, index = endpoints[0]
+        selected_id = str(uuid.uuid4())
         filters = {**headers, "X-ReDebug-Method": "POST", "X-ReDebug-Path": "/filelist",
-                   "X-ReDebug-Match-Header": "X-ReDebug-Request-ID", "X-ReDebug-Match-Value": "selected-request"}
+                   "X-ReDebug-Match-Header": "X-ReDebug-Request-ID", "X-ReDebug-Match-Value": selected_id}
         assert request(control + "/arm", "POST", filters)[0] == 200
         stale = {**endpoints[1][1], "X-ReDebug-Instance": headers["X-ReDebug-Instance"]}
         assert request(endpoints[1][0] + "/arm", "POST", stale)[0] == 409
@@ -167,17 +169,29 @@ def main():
         body = b'{"path":"/tmp/multi-process"}'
         assert request(bases[index] + "/filelist", "POST", {"Content-Type": "application/json"}, body)[0] == 200
         assert json.loads(request(control + "/status", headers=headers)[1])["state"] == "armed"
-        assert request(bases[index] + "/filelist", "POST", {"Content-Type": "application/json",
-                       "X-ReDebug-Request-ID": "selected-request"}, body)[0] == 200
+        trace_id = uuid.uuid4().hex
+        request_ids = [str(uuid.uuid4()), selected_id, str(uuid.uuid4())]
+
+        def invoke_correlated(request_id):
+            return request(bases[index] + "/filelist", "POST", {
+                "Content-Type": "application/json",
+                "X-ReDebug-Request-ID": request_id,
+                "traceparent": f"00-{trace_id}-0123456789abcdef-01",
+            }, body)[0]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            assert list(pool.map(invoke_correlated, request_ids)) == [200, 200, 200]
         await_value(lambda: json.loads(request(control + "/status", headers=headers)[1])["state"] == "idle", processes)
         recordings = list(set(recordings_root.glob("*/recording.json")) - before)
         assert len(recordings) == 1
         manifest = json.loads(recordings[0].read_text())
         assert manifest["request"]["method"] == "POST" and manifest["request"]["url"].endswith("/filelist")
         assert manifest["agentVersion"] == version
+        assert manifest["debugRequestId"] == selected_id, manifest
+        assert manifest["correlationId"] == trace_id, manifest
         assert recordings[0].with_name("snapshots.jsonl").stat().st_size > 0
         print("PASS: two JVMs discovered, independent ports and identities, stale instance refused before arm")
-        print("PASS: unrelated GET and uncorrelated POST retained the arm; exactly one matching request recorded")
+        print("PASS: unrelated and concurrent requests did not consume the arm; only the selected request ID was recorded")
         assert manifest["service"]["processId"] == str(processes[index].pid)
         assert manifest["service"]["name"] == "Service " + str(index)
         assert manifest["service"]["module"] == modules[index][0]
@@ -213,6 +227,32 @@ def main():
         for log in logs: log.flush()
         assert not any("Cannot instrument" in (output / f"service-{i}.log").read_text() for i in range(2))
         print("PASS: all three recordings retain service, module, main class, PID and instance identity; zero enhancement failures")
+        control, headers, index = endpoints[0]
+        live_id = str(uuid.uuid4())
+        live_path = "/redebug-scenario/api"
+        live_filter = {**headers, "X-ReDebug-Method": "GET", "X-ReDebug-Path": live_path,
+                       "X-ReDebug-Match-Header": "X-ReDebug-Request-ID", "X-ReDebug-Match-Value": live_id}
+        assert request(control + "/arm", "POST", live_filter)[0] == 200
+
+        def active_ids(endpoint, auth):
+            return json.loads(request(endpoint + "/status", headers=auth)[1])["activeDebugRequestIds"]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            response = pool.submit(request, bases[index] + live_path + "?delay=1000", "GET",
+                                   {"X-ReDebug-Request-ID": live_id})
+            await_value(lambda: live_id in active_ids(control, headers), processes, timeout=5)
+            assert not response.done(), "Expected to observe admission before HTTP response"
+            assert live_id not in active_ids(endpoints[1][0], endpoints[1][1])
+            assert response.result()[0] == 200
+        await_value(lambda: live_id not in active_ids(control, headers), processes, timeout=5)
+        assert request(control + "/arm", "POST", live_filter)[0] == 200
+        assert request(control + "/cancel-request", "POST",
+                       {**headers, "X-ReDebug-Match-Value": selected_id})[0] == 200
+        assert json.loads(request(control + "/status", headers=headers)[1])["state"] == "armed"
+        assert request(control + "/cancel-request", "POST", live_filter)[0] == 200
+        assert json.loads(request(control + "/status", headers=headers)[1])["state"] == "idle"
+        print("PASS: stale request cancellation preserved the current arm; matching cancellation removed it")
+        print("PASS: Agent exposed the exact request ID before its HTTP response and removed it after recording")
         if args.multi_module:
             assert modules[0][1] != modules[1][1]
             print("PASS: two Maven modules compiled offline and launched through distinct main classes")

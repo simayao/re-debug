@@ -23,18 +23,16 @@ final class AgentInjectionSupport {
 
     private AgentInjectionSupport() {}
 
-    static boolean inject(RunProfile configuration, JavaParameters javaParameters) {
+    static void inject(RunProfile configuration, JavaParameters javaParameters) {
+        inject(configuration, javaParameters, false);
+    }
+
+    static boolean inject(RunProfile configuration, JavaParameters javaParameters, boolean explicitLaunch) {
         if (!(configuration instanceof RunConfigurationBase<?>)) return false;
         RunConfigurationBase<?> runConfiguration = (RunConfigurationBase<?>) configuration;
         RecorderSettings recorderSettings = RecorderSettings.getInstance(runConfiguration.getProject());
         RecorderSettings.Data settings = recorderSettings.data();
-        if (!settings.enabled || alreadyInjected(javaParameters)) return false;
-
-        Path agent = findAgent();
-        if (agent == null) {
-            System.err.println("[ReDebug] Packaged agent was not found; request recording is disabled.");
-            return false;
-        }
+        if (!explicitLaunch && (!settings.enabled || alreadyInjected(javaParameters))) return false;
 
         long injectionStart = System.nanoTime();
         com.intellij.openapi.module.Module launchModule = null;
@@ -43,8 +41,15 @@ final class AgentInjectionSupport {
             com.intellij.openapi.module.Module module = moduleConfiguration.getConfigurationModule().getModule();
             if (module != null) { moduleName = module.getName(); launchModule = module; }
         }
-        RecorderSettings.LaunchOptions scope = RecorderSettings.launchOptions(settings, runConfiguration.getName(), moduleName);
+        RecorderSettings.LaunchOptions scope = RecorderSettings.launchOptions(settings, runConfiguration.getName(), moduleName, explicitLaunch);
         if (!scope.enabled()) return false;
+        if (alreadyInjected(javaParameters)) return true;
+
+        Path agent = findAgent();
+        if (agent == null) {
+            System.err.println("[ReDebug] Packaged agent was not found; request recording is disabled.");
+            return false;
+        }
         String options = "output64=" + encode(recorderSettings.outputDirectoryPath().toString())
             + ";include64=" + encode(scope.includes())
             + ";exclude64=" + encode(scope.excludes())

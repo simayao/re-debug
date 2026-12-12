@@ -14,6 +14,7 @@ final class HistoryNavigationPanel extends JPanel {
     private final JList<FrameSnapshot> snapshots = new JList<>();
     private List<FrameSnapshot> displayed = List.of();
     private boolean updating;
+    private final Timer filterDelay = new Timer(250, event -> filter());
     private final JTextField variable = new JTextField(12);
     private final JTextArea differences = new JTextArea(3, 60);
     private SwingWorker<ReDebugBundle.Text, Void> differenceTask;
@@ -25,21 +26,33 @@ final class HistoryNavigationPanel extends JPanel {
         JLabel mode = ReDebugUi.hint("Read-only history · Recorded data");
         mode.setBorder(BorderFactory.createEmptyBorder(0, 6, 4, 6)); header.add(mode);
         JPanel actions = ReDebugUi.row();
-        button(actions, "First", () -> process.navigate(HistorySession::first));
+        JPanel navigation = ReDebugUi.row();
+        button(navigation, "First", () -> process.navigate(HistorySession::first));
         button(actions, "Previous", () -> process.navigate(history -> history.move(-1)));
         button(actions, "Next", () -> process.navigate(history -> history.move(1)));
-        button(actions, "Last", () -> process.navigate(HistorySession::last));
-        button(actions, "Back", () -> process.navigate(HistorySession::back));
-        actions.add(scope);
+        button(navigation, "Last", () -> process.navigate(HistorySession::last));
+        button(navigation, "Back", () -> process.navigate(HistorySession::back));
+        navigation.add(scope);
         header.add(actions);
         JPanel jump = ReDebugUi.row();
         jump.add(ReDebugUi.label("Snapshot ID", id)); jump.add(id);
-        button(jump, "Jump", this::jump);
         header.add(jump);
         JPanel search = ReDebugUi.row();
         search.add(ReDebugUi.label("Class / method", filter)); search.add(filter);
         search.add(ReDebugUi.label("Line", line)); search.add(line);
-        button(search, "Filter", this::filter);
+        filterDelay.setRepeats(false);
+        var filterListener = new javax.swing.event.DocumentListener() {
+            private void changed() { if (!updating) filterDelay.restart(); }
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent event) { changed(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent event) { changed(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent event) { changed(); }
+        };
+        filter.getDocument().addDocumentListener(filterListener);
+        line.getDocument().addDocumentListener(filterListener);
+        button(search, "Clear filters", () -> {
+            filter.setText("");
+            line.setText("");
+        });
         button(search, "Cancel filtering", process::cancelFiltering);
         JPanel debugging = ReDebugUi.row();
         button(debugging, "Step over", () -> process.transform(HistorySession::stepOver));
@@ -48,10 +61,11 @@ final class HistoryNavigationPanel extends JPanel {
         debugging.add(ReDebugUi.label("Variable", variable)); debugging.add(variable);
         button(debugging, "Next change", () -> { String name = variable.getText(); process.transform(history -> history.nextChange(name)); });
         JPanel extra = ReDebugUi.stack();
+        extra.add(navigation);
         extra.add(search); extra.add(debugging);
         JScrollPane extraScroll = ReDebugUi.scroll(extra);
         extraScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        extraScroll.setPreferredSize(new java.awt.Dimension(300, 112));
+        extraScroll.setPreferredSize(new java.awt.Dimension(300, 140));
         jump.add(ReDebugUi.disclosure("Filters and debug navigation", extraScroll, header));
         header.add(extraScroll);
         position.setBorder(BorderFactory.createEmptyBorder(3, 6, 5, 6));
@@ -89,7 +103,7 @@ final class HistoryNavigationPanel extends JPanel {
     }
     void refresh(HistoryView view) {
         if (differenceTask != null) { differenceTask.cancel(true); differenceTask = null; }
-        if (view == null) { frameIndex = null; ReDebugBundle.text(position, "History session stopped"); ReDebugBundle.raw(differences, ""); snapshots.setModel(new DefaultListModel<>()); displayed = List.of(); return; }
+        if (view == null) { filterDelay.stop(); frameIndex = null; ReDebugBundle.text(position, "History session stopped"); ReDebugBundle.raw(differences, ""); snapshots.setModel(new DefaultListModel<>()); displayed = List.of(); return; }
         HistorySession history = process.controller().copy();
         if (history == null) return;
         frameIndex = history.index;
@@ -106,7 +120,10 @@ final class HistoryNavigationPanel extends JPanel {
             };
             differenceTask.execute();
             scope.setSelectedItem(history.scope());
-            ReDebugBundle.raw(filter, history.filterText()); ReDebugBundle.raw(line, history.sourceLine() < 0 ? "" : Integer.toString(history.sourceLine()));
+            if (!filterDelay.isRunning()) {
+                ReDebugBundle.raw(filter, history.filterText());
+                ReDebugBundle.raw(line, history.sourceLine() < 0 ? "" : Integer.toString(history.sourceLine()));
+            }
             if (displayed != history.visible()) {
                 displayed = history.visible();
                 List<FrameSnapshot> rows = displayed;
@@ -130,6 +147,7 @@ final class HistoryNavigationPanel extends JPanel {
         catch (NumberFormatException invalid) { ReDebugBundle.text(position, "Enter a numeric snapshot ID"); }
     }
     private void filter() {
+        filterDelay.stop();
         try {
             int number = line.getText().isBlank() ? -1 : Integer.parseInt(line.getText().trim());
             if (number != -1 && number < 1) throw new NumberFormatException();

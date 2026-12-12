@@ -58,10 +58,26 @@ public class RecordingOptimizationTest {
 
     @Test public void comparisonShowsCapturedVariableChangesAndExceptionPaths() throws Exception {
         RequestTrace before = new RecordingRepository().open(recording(1)), after = new RecordingRepository().open(recording(2));
-        String comparison = RecordingAnalysis.compare(before, after);
+        String comparison = RecordingAnalysis.differences(before, after).get(0).details();
         assertTrue(comparison, comparison.contains("value: 1 → 2"));
         assertEquals(1, RecordingAnalysis.failures(before).size());
         assertEquals("Order.run", RecordingAnalysis.path(before, RecordingAnalysis.failures(before).get(0)));
+    }
+
+    @Test public void comparisonPrioritizesFailureBeyondPreviousLimitWithoutSnapshot() {
+        Map<Long, CallNode> calls = new LinkedHashMap<>();
+        for (long id = 1; id <= 201; id++) {
+            calls.put(id, new CallNode(id, 0, "app.Service", "method" + id, "()V", "main"));
+        }
+        CallNode failure = calls.get(201L);
+        failure.failed = true;
+        RequestTrace before = new RequestTrace(null, 2, Map.of(), Map.of());
+        RequestTrace after = new RequestTrace(null, 2, calls, Map.of());
+
+        List<RecordingAnalysis.Difference> differences = RecordingAnalysis.differences(before, after);
+        assertEquals(201, differences.size());
+        assertSame(failure, differences.get(0).failure());
+        assertEquals(1, differences.get(0).failureIncrease());
     }
 
     @Test public void diagnosticExportExcludesCredentialsRequestsAndRawErrors() {
@@ -105,5 +121,20 @@ public class RecordingOptimizationTest {
                 var graphics = image.createGraphics(); try { graph[0].paint(graphics); } finally { graphics.dispose(); }
             });
         } finally { if (graph[0] != null) SwingUtilities.invokeAndWait(graph[0]::close); }
+    }
+
+    @Test public void alignsCapturedValueChangesAndRejectsConcurrentCallOrder() throws Exception {
+        var repository = new RecordingRepository();
+        var baseline = repository.open(recording(1));
+        var current = repository.open(recording(2));
+
+        var change = RecordingAnalysis.firstChange(baseline, current);
+        assertEquals("recording.variableChanged", change.message());
+        assertEquals(Long.valueOf(2), change.snapshot());
+
+        var calls = new LinkedHashMap<>(current.calls);
+        calls.put(3L, new CallNode(3, 1, "app.Order", "async", "()V", "worker", 2, 3));
+        var concurrent = new RequestTrace(current.directory, 2, calls, current.frames);
+        assertEquals("recording.alignmentUnavailable", RecordingAnalysis.firstChange(baseline, concurrent).message());
     }
 }

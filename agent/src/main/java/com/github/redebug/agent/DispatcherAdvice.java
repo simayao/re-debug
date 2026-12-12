@@ -8,9 +8,11 @@ public final class DispatcherAdvice {
 
     @Advice.OnMethodEnter(suppress = Throwable.class)
     public static Recorder.RequestScope enter(
-        @Advice.Argument(value = 0, readOnly = false, typing = Assigner.Typing.DYNAMIC) Object request) {
+        @Advice.Argument(value = 0, readOnly = false, typing = Assigner.Typing.DYNAMIC) Object request,
+        @Advice.Argument(1) Object response) {
         Recorder.RequestScope scope = Recorder.beginRequest(request);
         request = scope.wrappedRequest(request);
+        scope.publishBrowserRecordingId(response);
         return scope;
     }
 

@@ -54,6 +54,10 @@ public final class RecorderSettings implements PersistentStateComponent<Recorder
 
     public record LaunchOptions(boolean enabled, String includes, String excludes) {}
     static LaunchOptions launchOptions(Data data, String runName, String moduleName) {
+        return launchOptions(data, runName, moduleName, false);
+    }
+
+    static LaunchOptions launchOptions(Data data, String runName, String moduleName, boolean explicitLaunch) {
         LaunchScope selected = null; int score = -1;
         if (data.launchScopes != null) for (LaunchScope scope : data.launchScopes) {
             boolean run = scope.runName != null && !scope.runName.isBlank();
@@ -62,7 +66,7 @@ public final class RecorderSettings implements PersistentStateComponent<Recorder
             int candidate = (run ? 2 : 0) + (module ? 1 : 0);
             if (candidate > score) { selected = scope; score = candidate; }
         }
-        return new LaunchOptions(data.enabled && (selected == null || selected.enabled),
+        return new LaunchOptions((explicitLaunch || data.enabled) && (selected == null || selected.enabled),
             selected == null || selected.includePackages.isBlank() ? data.includePackages : selected.includePackages,
             selected == null || selected.excludePackages.isBlank() ? data.excludePackages : selected.excludePackages);
     }

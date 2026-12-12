@@ -58,6 +58,9 @@ final class CodexMcpServer implements AutoCloseable {
                         init.addProperty("protocolVersion", java.util.Set.of("2024-11-05", "2025-03-26", "2025-06-18").contains(version) ? version : "2025-06-18");
                         JsonObject capabilities = new JsonObject(); capabilities.add("tools", new JsonObject()); init.add("capabilities", capabilities);
                         JsonObject info = new JsonObject(); info.addProperty("name", "redebug-idea"); info.addProperty("version", "1.0"); init.add("serverInfo", info);
+                        init.addProperty("instructions", "Use idea_debug_sessions to select an active IDEA Java Debug session. "
+                            + "Set a line breakpoint and trigger the code, then use idea_debug_wait_for_pause and idea_debug_frames. "
+                            + "For single stepping, pass the previous pause token as afterPause to wait for a new suspension.");
                         result = init; break;
                     }
                     case "ping": result = new JsonObject(); break;
@@ -86,6 +89,20 @@ final class CodexMcpServer implements AutoCloseable {
     String url() { return "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp"; }
     String token() { return token; }
     String configuration() { return "[mcp_servers.redebug_idea]\nurl = \"" + url() + "\"\nhttp_headers = { Authorization = \"Bearer " + token + "\" }\n"; }
+    String claudeConfiguration() {
+        JsonObject headers = new JsonObject();
+        headers.addProperty("Authorization", "Bearer " + token);
+        JsonObject connection = new JsonObject();
+        connection.addProperty("type", "http");
+        connection.addProperty("url", url());
+        connection.add("headers", headers);
+        JsonObject servers = new JsonObject();
+        servers.add("redebug_idea", connection);
+        JsonObject config = new JsonObject();
+        config.add("mcpServers", servers);
+        return config.toString();
+    }
+
     private static JsonObject error(JsonElement id, int code, String message) {
         JsonObject response = new JsonObject(); response.addProperty("jsonrpc", "2.0"); response.add("id", id);
         JsonObject error = new JsonObject(); error.addProperty("code", code); error.addProperty("message", message); response.add("error", error); return response;

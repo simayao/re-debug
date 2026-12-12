@@ -127,6 +127,15 @@ public final class Recorder {
         Recorder.class.notifyAll();
     }
 
+    static synchronized void cancelDebugRequest(String requestId) {
+        if (mode == Mode.NEXT && "X-ReDebug-Request-ID".equalsIgnoreCase(requestFilter.header)
+                && requestFilter.value.equals(requestId)) disarm();
+    }
+
+    static boolean validDebugRequestId(String requestId) {
+        return requestId != null && DEBUG_REQUEST_ID.matcher(requestId).matches();
+    }
+
     static synchronized String status() {
         if (mode == Mode.CONTINUOUS) return "continuous";
         if (mode == Mode.NEXT) return "armed";
@@ -136,6 +145,31 @@ public final class Recorder {
             if (recording.state == State.WAITING) return "waiting";
         if (!IN_FLIGHT.isEmpty()) return "writing";
         return lastError.isEmpty() ? "idle" : "failed";
+    }
+
+    static String activeDebugRequestIdsJson() {
+        StringBuilder json = new StringBuilder("[");
+        int count = 0;
+        for (Recording recording : IN_FLIGHT.values()) {
+            if (recording.debugRequestId.isEmpty()) continue;
+            if (count++ > 0) json.append(',');
+            json.append('"').append(recording.debugRequestId).append('"');
+            if (count == 128) break;
+        }
+        return json.append(']').toString();
+    }
+
+    private static final java.util.regex.Pattern DEBUG_REQUEST_ID =
+        java.util.regex.Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+
+    private static String debugRequestId(RequestCapture request) {
+        for (Map.Entry<String, List<String>> header : request.headers().entrySet()) {
+            if ("X-ReDebug-Request-ID".equalsIgnoreCase(header.getKey()) && header.getValue().size() == 1) {
+                String id = header.getValue().get(0);
+                if (validDebugRequestId(id)) return id;
+            }
+        }
+        return "";
     }
 
     static long bufferedBytes() { return bufferedBytes.get(); }
@@ -538,6 +572,33 @@ public final class Recorder {
             return recording == null ? original : recording.request.wrappedRequest();
         }
 
+        public void publishBrowserRecordingId(Object response) {
+            if (recording == null || response == null || !Boolean.getBoolean("redebug.browser.recordingHeader")) return;
+            try {
+                Class<?> api = servletResponseType(response);
+                if (!Boolean.TRUE.equals(api.getMethod("isCommitted").invoke(response))) {
+                    api.getMethod("setHeader", String.class, String.class)
+                        .invoke(response, "X-ReDebug-Recording-ID", recording.id);
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // The recording is still available if the container cannot set a response header.
+            }
+        }
+
+        private static Class<?> servletResponseType(Object response) {
+            Class<?> implementation = response.getClass();
+            ClassLoader loader = implementation.getClassLoader();
+            for (String namespace : new String[]{"jakarta", "javax"}) {
+                try {
+                    Class<?> api = Class.forName(namespace + ".servlet.http.HttpServletResponse", false, loader);
+                    if (api.isInstance(response)) return api;
+                } catch (ClassNotFoundException ignored) {
+                    // The application may provide only one Servlet namespace.
+                }
+            }
+            return implementation;
+        }
+
         static RequestScope ignored() {
             return new RequestScope(null);
         }
@@ -673,14 +734,17 @@ public final class Recorder {
         }
         long durationNanos;
         int responseStatus = -1;
+        int dispatchResponseStatus = -1;
         String failureType = "";
         String failureMessage = "";
         String failureDetails;
 
         volatile State state = State.RECORDING;
+        final String debugRequestId;
 
         Recording(RequestCapture request, AgentConfig config, ReplayValues replayValues) {
             this.request = request;
+            this.debugRequestId = debugRequestId(request);
             this.config = config;
             this.replayValues = replayValues;
             this.httpTrace = config.propagateHttpTrace ? HttpTraceContext.create(request.headers()) : null;
@@ -754,7 +818,9 @@ public final class Recorder {
 
         void finish(int status, Throwable throwable) {
             durationNanos = System.nanoTime() - startedNanos;
-            responseStatus = status;
+            dispatchResponseStatus = status;
+            // The servlet container can still replace this status after an exception escapes dispatch.
+            responseStatus = throwable == null ? status : -1;
             if (throwable != null) {
                 failureType = throwable.getClass().getName();
                 failureMessage = limit(throwable.getMessage());
@@ -976,6 +1042,7 @@ public final class Recorder {
             append(json, "processId", ControlServer.processId()).append(',');
             append(json, "instanceId", recording.config.instanceId).append("},");
             append(json, "correlationId", recording.httpTrace == null ? correlationId(recording.request.headers()) : recording.httpTrace.traceId).append(',');
+            if (!recording.debugRequestId.isEmpty()) append(json, "debugRequestId", recording.debugRequestId).append(',');
             if (recording.httpTrace != null) {
                 json.append("\"httpTrace\":{");
                 append(json, "traceId", recording.httpTrace.traceId).append(',');
@@ -992,7 +1059,12 @@ public final class Recorder {
             json.append("\"bodyTruncated\":").append(recording.request.bodyTruncated()).append(',');
             json.append("\"metadataTruncated\":").append(recording.request.metadataTruncated()).append("},");
             json.append("\"response\":{");
-            append(json, "status", recording.responseStatus).append("},");
+            append(json, "status", recording.responseStatus);
+            if (recording.responseStatus < 0 && recording.dispatchResponseStatus >= 0) {
+                json.append(',');
+                append(json, "dispatchStatus", recording.dispatchResponseStatus);
+            }
+            json.append("},");
             json.append("\"counts\":{");
             append(json, "calls", recording.events.size()).append(',');
             append(json, "snapshots", recording.snapshots.size()).append(',');

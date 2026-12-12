@@ -15,6 +15,8 @@ import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
@@ -28,7 +30,8 @@ public final class RequestReplayerTest {
             received.set(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
                 + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)
                 + " " + exchange.getRequestHeaders().getFirst("Content-Type")
-                + " " + exchange.getRequestHeaders().getFirst("Authorization"));
+                + " " + exchange.getRequestHeaders().getFirst("Authorization")
+                + " " + exchange.getRequestHeaders().getFirst("X-Connection-Only"));
             byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, response.length);
             try (var output = exchange.getResponseBody()) { output.write(response); }
@@ -42,10 +45,49 @@ public final class RequestReplayerTest {
             });
             String result = RequestReplayer.replay(recording(false), "http://127.0.0.1:" + server.getAddress().getPort() + "/prefix");
             assertEquals("HTTP 200\n\nok", result);
-            assertEquals("POST /prefix/filelist?q=a%2Fb {\"path\":\"/tmp/demo\"} application/json null", received.get());
+            assertEquals("POST /prefix/filelist?q=a%2Fb {\"path\":\"/tmp/demo\"} application/json null null", received.get());
         } finally {
             ProxySelector.setDefault(previous);
             server.stop(0);
+        }
+    }
+
+    @Test public void interruptingReplayStopsWaitingBeforeServerResponds() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        CountDownLatch reached = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        server.createContext("/filelist", exchange -> {
+            try {
+                exchange.getRequestBody().readAllBytes();
+                reached.countDown();
+                if (release.await(10, TimeUnit.SECONDS)) exchange.sendResponseHeaders(200, -1);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        RecordingSummary recording = recording(false);
+        AtomicReference<Throwable> outcome = new AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try {
+                RequestReplayer.replay(recording, "http://127.0.0.1:" + server.getAddress().getPort());
+            } catch (Exception failure) {
+                outcome.set(failure);
+            }
+        });
+        server.start();
+        try {
+            worker.start();
+            assertTrue("Replay did not reach the server", reached.await(5, TimeUnit.SECONDS));
+            worker.interrupt();
+            worker.join(5000);
+            assertFalse("Replay kept waiting for the server response", worker.isAlive());
+            assertTrue(String.valueOf(outcome.get()), outcome.get() instanceof InterruptedException);
+        } finally {
+            release.countDown();
+            server.stop(0);
+            worker.join(5000);
         }
     }
 
@@ -105,8 +147,10 @@ public final class RequestReplayerTest {
         try (var output = Files.newOutputStream(path.resolve("metadata.properties"))) { metadata.store(output, ""); }
         Files.writeString(path.resolve("request-body.bin"), "{\"path\":\"/tmp/demo\"}");
         Properties headers = new Properties();
-        headers.setProperty("header.count", "3");
-        String[][] values = {{"Content-Type", "application/json"}, {"Authorization", "<redacted>"}, {"Host", "original.invalid"}};
+        headers.setProperty("header.count", "7");
+        String[][] values = {{"Content-Type", "application/json"}, {"Authorization", "<redacted>"}, {"Host", "original.invalid"},
+            {"Upgrade", "websocket"}, {"HTTP2-Settings", "recorded-settings"},
+            {"Connection", "Upgrade, X-Connection-Only"}, {"X-Connection-Only", "stale"}};
         for (int i = 0; i < values.length; i++) {
             headers.setProperty("header." + i + ".name64", encode(values[i][0]));
             headers.setProperty("header." + i + ".value64", encode(values[i][1]));

@@ -1,24 +1,67 @@
 package com.github.redebug.plugin;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonIOException;
+import java.io.IOException;
+import java.io.Writer;
 import java.util.*;
 
 /** Changes in one invocation's captured variable; absent and unreadable states are distinct. */
 final class VariableTimeline {
     enum Kind { CAPTURED, NOT_CAPTURED, UNAVAILABLE }
     record Value(Kind kind, JsonElement captured) {}
-    record Change(long snapshotId, int line, long offsetNanos, Value value) {
-        @Override public String toString() {
-            String display = switch (value.kind) {
-                case NOT_CAPTURED -> ReDebugBundle.message("[not captured]");
-                case UNAVAILABLE -> ReDebugBundle.message("Snapshot metadata unavailable");
-                case CAPTURED -> String.valueOf(value.captured);
-            };
-            if (display.length() > 1024) display = display.substring(0, 1024) + "…";
-            return "#" + snapshotId + " · +" + String.format(Locale.ROOT, "%.3f", offsetNanos / 1_000_000d)
-                + " ms · " + ReDebugBundle.message("line %s", line) + " · " + display;
+    private static final int PREVIEW_LIMIT = 1024;
+    private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().serializeNulls().create();
+
+    record Change(long snapshotId, int line, long offsetNanos, Value value, String display) {
+        Change(long snapshotId, int line, long offsetNanos, Value value) {
+            this(snapshotId, line, offsetNanos, value, format(snapshotId, line, offsetNanos, value));
         }
+
+        @Override public String toString() { return display; }
     }
+
+    private static String format(long snapshotId, int line, long offsetNanos, Value value) {
+        String display = switch (value.kind) {
+            case NOT_CAPTURED -> ReDebugBundle.message("[not captured]");
+            case UNAVAILABLE -> ReDebugBundle.message("Snapshot metadata unavailable");
+            case CAPTURED -> preview(value.captured);
+        };
+        return "#" + snapshotId + " · +" + String.format(Locale.ROOT, "%.3f", offsetNanos / 1_000_000d)
+            + " ms · " + ReDebugBundle.message("line %s", line) + " · " + display;
+    }
+
+    private static String preview(JsonElement value) {
+        StringBuilder result = new StringBuilder();
+        IOException limitReached = new IOException("Variable preview limit reached");
+        Writer output = new Writer() {
+            @Override public void write(char[] chars, int offset, int length) throws IOException {
+                int count = Math.min(length, PREVIEW_LIMIT - result.length());
+                result.append(chars, offset, count);
+                if (count < length) throw limitReached;
+            }
+
+            @Override public void write(String text, int offset, int length) throws IOException {
+                int count = Math.min(length, PREVIEW_LIMIT - result.length());
+                result.append(text, offset, offset + count);
+                if (count < length) throw limitReached;
+            }
+
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        try {
+            JSON.toJson(value, output);
+        } catch (JsonIOException failure) {
+            if (failure.getCause() != limitReached) throw failure;
+            if (Character.isHighSurrogate(result.charAt(result.length() - 1))) result.setLength(result.length() - 1);
+            result.append('…');
+        }
+        return result.toString();
+    }
+
     record Page(List<Change> changes, int nextRow, Value previous, boolean hasMore, int scanned) {}
     private VariableTimeline() {}
 

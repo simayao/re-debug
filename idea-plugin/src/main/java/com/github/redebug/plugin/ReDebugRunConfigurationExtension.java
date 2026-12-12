@@ -1,5 +1,7 @@
 package com.github.redebug.plugin;
 
+import com.intellij.execution.ExecutionException;
+import com.intellij.execution.Executor;
 import com.intellij.execution.RunConfigurationExtension;
 import com.intellij.execution.configurations.JavaParameters;
 import com.intellij.execution.configurations.RunConfigurationBase;
@@ -18,6 +20,20 @@ public final class ReDebugRunConfigurationExtension extends RunConfigurationExte
                                                                           @NotNull JavaParameters params,
                                                                           @Nullable RunnerSettings runnerSettings) {
         AgentInjectionSupport.inject(configuration, params);
+    }
+
+    @Override
+    public <T extends RunConfigurationBase<?>> void updateJavaParameters(@NotNull T configuration,
+                                                                         @NotNull JavaParameters params,
+                                                                         @Nullable RunnerSettings runnerSettings,
+                                                                         @NotNull Executor executor) throws ExecutionException {
+        if (ReDebugExecutor.EXECUTOR_ID.equals(executor.getId())) {
+            if (!AgentInjectionSupport.inject(configuration, params, true)) {
+                throw new ExecutionException(ReDebugMessages.message("redebug.executor.injectionFailed"));
+            }
+        } else {
+            updateJavaParameters(configuration, params, runnerSettings);
+        }
     }
 
     @Override

@@ -100,3 +100,11 @@ python3 scripts/test-continuous-recording.py
 - Agent SHA-256：`f36f0663c3edc1e7c82c165956fbc6208efbae1d8daff1f87f31b48c57f1a19b`；已核对插件包内 `idea-plugin/lib/redebug-agent.jar` 与构建 Agent 字节一致。
 - `git diff --check` 通过。未提交或覆盖已有工作区改动。
 - 完整 IDEA/JDK/Boot 兼容矩阵、真实业务负载性能测试、生产快照压缩及实际 OSF A→B 业务联调仍未完成。已完成合成 Spring Boot 请求负载和离线压缩评估，见性能评估。
+
+### 从录制基线定位差异
+
+右键一条录制并选择「设为对比基线」，再右键另一条录制选择「与基线对比」。基线保存在当前 ReDebug 工具窗口会话中。对比页保留方法聚合结果，并在上方展示按调用开始顺序找到的首个可对齐差异。存在对应快照时，点击该差异可跳到当前录制的历史帧。
+
+差异查找按方法签名和父调用位置匹配，变量仅比较同一调用内相同采集位置上两侧都存在的值。多线程、未知线程、采集截断或数据损坏时会显示无法对齐。
+
+隔离 IDEA 桌面验收使用真实双 JVM 录制。将 `POST /trace/echo` 设为基线，与同接口的另一条录制比较时，确认界面显示聚合耗时变化及「已对齐的数据中未发现差异」。再与 `GET /trace/hop` 比较，界面显示 `TraceDiagnosticsController.echo → TraceDiagnosticsController.hop` 的首个调用路径差异。点击该项后，历史页选中 `hop` 方法入口的快照 #2。

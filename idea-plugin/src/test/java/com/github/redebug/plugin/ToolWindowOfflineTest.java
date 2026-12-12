@@ -23,7 +23,8 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
             Path recording = Files.createDirectories(root.resolve("one"));
             Files.writeString(recording.resolve("metadata.properties"), "request.method=POST\nrequest.url=http://127.0.0.1:"
                 + online.getAddress().getPort() + "/business\n");
-            Files.writeString(recording.resolve("recording.json"), "{\"schemaVersion\":2}");
+            Files.writeString(recording.resolve("recording.json"),
+                "{\"schemaVersion\":2,\"response\":{\"status\":-1,\"dispatchStatus\":200}}");
             Files.writeString(recording.resolve("calls.jsonl"), "{\"kind\":\"CALL_START\",\"callId\":1,\"threadId\":1,\"className\":\"missing.Type\"}\n");
             Files.writeString(recording.resolve("snapshots.jsonl"), "{\"snapshotId\":2,\"callId\":1,\"line\":10,\"stack\":[1]}\n"
                 + "{\"snapshotId\":5,\"callId\":1,\"line\":11,\"stack\":[1]}\n");
@@ -33,6 +34,7 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
             panel.refresh();
             awaitLoaded(panel);
             assertEquals(2, panel.history().session().cursor().snapshotId);
+            assertTrue(textAreaContains(panel.component(), "Final status unavailable · observed 200 at servlet dispatch exit"));
             JButton refresh = button(panel.component(), "Refresh local recordings");
             assertNotNull(refresh);
             HistorySession beforeRefresh = panel.history().session();
@@ -84,7 +86,10 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
             panel.component().setSize(480, 820);
             PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
             for (int pass = 0; pass < 4; pass++) layout(panel.component());
-            assertFullyInsideRow(button(panel.component(), "Filter"));
+            assertTrue(button(panel.component(), "Back to recordings").isVisible());
+            findDisclosure(panel.history()).doClick();
+            for (int pass = 0; pass < 4; pass++) layout(panel.component());
+            assertFullyInsideRow(button(panel.component(), "Clear filters"));
             assertFullyInsideRow(button(panel.component(), "Cancel loading"));
             assertFullyInsideRow(button(panel.component(), "Back"));
             panel.component().setSize(1450, 1000);
@@ -105,6 +110,46 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
             }
         }
     }
+    public void testRelatedServiceOpensItsFailureSnapshot() throws Exception {
+        Path root = Files.createTempDirectory("related-failure");
+        var settings = RecorderSettings.getInstance(getProject()).data();
+        String previous = settings.outputDirectory;
+        settings.outputDirectory = root.toString();
+        try {
+            Files.createDirectories(root.resolve("z-upstream"));
+            Files.createDirectories(root.resolve("a-downstream"));
+            Files.writeString(root.resolve("z-upstream/recording.json"),
+                "{\"schemaVersion\":2,\"httpTrace\":{\"traceId\":\"trace\",\"spanId\":\"up\"}}");
+            Files.writeString(root.resolve("a-downstream/recording.json"),
+                "{\"schemaVersion\":2,\"httpTrace\":{\"traceId\":\"trace\",\"spanId\":\"down\",\"parentSpanId\":\"up\"}}");
+            Files.writeString(root.resolve("a-downstream/calls.jsonl"),
+                "{\"kind\":\"CALL_START\",\"callId\":1,\"threadId\":1,\"className\":\"example.Downstream\"}\n"
+                    + "{\"kind\":\"CALL_THROW\",\"callId\":1,\"sequence\":6}\n");
+            Files.writeString(root.resolve("a-downstream/snapshots.jsonl"),
+                "{\"snapshotId\":2,\"callId\":1,\"line\":10,\"stack\":[1]}\n"
+                    + "{\"snapshotId\":5,\"callId\":1,\"line\":11,\"stack\":[1]}\n");
+            try (var panel = new ReDebugToolWindowFactory.ReDebugPanel(getProject())) {
+                panel.refresh();
+                awaitLoaded(panel);
+                var downstream = (JMenuItem) panel.traceMenu().getComponent(0);
+                assertTrue(downstream.getText().startsWith("Downstream"));
+                downstream.doClick();
+                awaitCondition(() -> panel.history().session() != null && panel.history().session().cursor() != null
+                    && panel.history().session().cursor().snapshotId == 5);
+                panel.history().jump(2);
+                var fallback = java.util.Arrays.stream(panel.traceMenu().getComponents())
+                    .filter(JMenuItem.class::isInstance).map(JMenuItem.class::cast)
+                    .filter(item -> item.getText().equals(ReDebugBundle.message("recording.traceLastLocalSnapshot")))
+                    .findFirst().orElseThrow();
+                fallback.doClick();
+                assertEquals(5, panel.history().session().cursor().snapshotId);
+            }
+        } finally {
+            settings.outputDirectory = previous;
+            com.intellij.openapi.util.io.FileUtil.delete(root.toFile());
+        }
+    }
+
     public void testSettingsFeedbackDoesNotPersistDraftAndClearsAfterSaving() throws Exception {
         ReDebugToolWindowFactory.ReDebugPanel panel = new ReDebugToolWindowFactory.ReDebugPanel(getProject());
         try {
@@ -133,6 +178,14 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
         }
         fail("UI condition did not become true");
     }
+    private static boolean textAreaContains(Container parent, String text) {
+        for (Component child : parent.getComponents()) {
+            if (child instanceof JTextArea area && area.getText().contains(text)) return true;
+            if (child instanceof Container nested && textAreaContains(nested, text)) return true;
+        }
+        return false;
+    }
+
     private static boolean labelWithText(Container parent, String text) {
         for (Component child : parent.getComponents()) {
             if (child instanceof JLabel label && text.equals(label.getText())) return true;
@@ -161,9 +214,20 @@ public class ToolWindowOfflineTest extends BasePlatformTestCase {
         parent.doLayout();
         for (Component child : parent.getComponents()) if (child instanceof Container container) layout(container);
     }
+    private static javax.swing.AbstractButton findDisclosure(Container parent) {
+        for (Component child : parent.getComponents()) {
+            if (child instanceof javax.swing.AbstractButton button
+                && button.getText().contains("Filters and debug navigation")) return button;
+            if (child instanceof Container container) {
+                var found = findDisclosure(container);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
     private static JButton button(Container parent, String text) {
         for (Component child : parent.getComponents()) {
-            if (child instanceof JButton b && text.equals(b.getText())) return b;
+            if (child instanceof JButton b && (text.equals(b.getText()) || text.equals(b.getAccessibleContext().getAccessibleName()))) return b;
             if (child instanceof Container c) { JButton found = button(c, text); if (found != null) return found; }
         }
         return null;

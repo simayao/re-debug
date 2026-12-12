@@ -63,6 +63,10 @@ final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
     Location resolve(CallNode call, int line) {
         String historicalRoot = RecorderSettings.getInstance(project).data().historicalSourceRoot;
         if (!historicalRoot.isBlank() && !call.sourcePath.isEmpty()) return historicalSource(call, line, historicalRoot);
+        return resolveCurrent(call, line);
+    }
+
+    Location resolveCurrent(CallNode call, int line) {
         if (com.intellij.openapi.project.DumbService.isDumb(project)) return new Location(null, "Source indexing in progress; recorded variables remain available", false);
         PsiClass type = JavaPsiFacade.getInstance(project).findClass(call.className,
             GlobalSearchScope.allScope(project));
@@ -97,7 +101,7 @@ final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
             : line > 0 ? "Recorded line no longer belongs to the method; opened declaration"
             : "Opened method declaration";
         if (!call.sourceHash.isEmpty() && document != null) {
-            if (!call.sourceHash.equals(LaunchSources.hash(document.getText()))) {
+            if (!call.sourceHash.equals(SourceHashCache.hash(document))) {
                 exactLine = false; offset = declaration.getTextOffset();
                 message = "Source differs from launch checkout; opened declaration. Historical line is unverified.";
             } else message += " · source matches launch checkout (compiled version unverified)";
@@ -117,7 +121,7 @@ final class SourceResolver implements HistoryDebugPanel.SourceNavigation {
             if (file == null) return new Location(null, "Historical source file unavailable in selected checkout", false);
             Document document = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file);
             if (document == null) return new Location(null, "Historical source document unavailable", false);
-            if (call.sourceHash.isEmpty() || !call.sourceHash.equals(LaunchSources.hash(document.getText())))
+            if (call.sourceHash.isEmpty() || !call.sourceHash.equals(SourceHashCache.hash(document)))
                 return new Location(new OpenFileDescriptor(project, file, 0), "Selected historical source differs from launch fingerprint; opened file", false);
             boolean exact = line > 0 && line <= document.getLineCount();
             return new Location(new OpenFileDescriptor(project, file, exact ? document.getLineStartOffset(line - 1) : 0),

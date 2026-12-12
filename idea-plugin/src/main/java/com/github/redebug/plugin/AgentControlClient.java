@@ -14,11 +14,13 @@ import java.util.Collections;
 import java.util.List;
 
 final class AgentControlClient {
-    private final RecorderSettings.Data settings;
-    private final HttpClient client = HttpClient.newBuilder()
+    // One client per plugin: HttpClient owns a connection pool and selector thread, and every
+    // control request targets loopback, so instances can safely share it.
+    private static final HttpClient CLIENT = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(2))
         .proxy(new DirectProxySelector())
         .build();
+    private final RecorderSettings.Data settings;
 
     AgentControlClient(RecorderSettings.Data settings) {
         this.settings = snapshot(settings);
@@ -60,6 +62,7 @@ final class AgentControlClient {
     }
 
     String startContinuous() throws IOException, InterruptedException {
+        MarketplaceLicense.requireContinuousRecording();
         com.google.gson.JsonObject status;
         try { status = com.google.gson.JsonParser.parseString(status()).getAsJsonObject(); }
         catch (RuntimeException invalid) { throw new IOException("Invalid Agent status response", invalid); }
@@ -98,6 +101,15 @@ final class AgentControlClient {
             Thread.sleep(100);
             try { status = com.google.gson.JsonParser.parseString(status()).getAsJsonObject(); }
             catch (RuntimeException invalid) { throw new IOException("Invalid Agent preparation response", invalid); }
+        }
+    }
+
+    void disarmAfterRequest(String requestId) throws IOException, InterruptedException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            send("cancel-request", "POST", "", "", "", requestId);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
@@ -141,10 +153,12 @@ final class AgentControlClient {
             : builder.GET().build();
         HttpResponse<String> response;
         try {
-            response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (ConnectException exception) {
             throw new IOException(connectionHelp(), exception);
         }
+        // Older Agents have no scoped cancellation endpoint. Never fall back to global disarm.
+        if (response.statusCode() == 404 && "cancel-request".equals(action)) return "";
         if (response.statusCode() >= 400) {
             if (response.statusCode() == 403) throw new IOException("Agent token mismatch at " + endpoint()
                 + ". Select the correct process or restart the target with this project's settings.");

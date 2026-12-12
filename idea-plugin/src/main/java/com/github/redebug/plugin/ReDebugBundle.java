@@ -1,7 +1,5 @@
 package com.github.redebug.plugin;
 
-import com.intellij.ide.util.PropertiesComponent;
-import com.intellij.openapi.application.ApplicationManager;
 import javax.swing.*;
 import javax.swing.text.JTextComponent;
 import java.awt.*;
@@ -17,22 +15,16 @@ final class ReDebugBundle {
         @Override public String toString() { return label; }
         static Language parse(String code) { return "en".equals(code) ? ENGLISH : CHINESE; }
     }
-    private static final String PREFERENCE = "redebug.ui.language";
     private static final String TEXT = "redebug.i18n.text", TOOLTIP = "redebug.i18n.tooltip", ACCESSIBLE = "redebug.i18n.accessible";
     private static final String TABS = "redebug.i18n.tabs", COLUMNS = "redebug.i18n.columns", EMPTY = "redebug.i18n.empty";
     private static final Map<JComponent, Boolean> ROOTS = Collections.synchronizedMap(new WeakHashMap<>());
-    private static final ResourceBundle ENGLISH = ResourceBundle.getBundle("messages.ReDebugBundle", Locale.ENGLISH);
-    private static final ResourceBundle CHINESE = ResourceBundle.getBundle("messages.ReDebugBundle", Locale.SIMPLIFIED_CHINESE);
-    private static Language fallback = Language.parse(System.getProperty("redebug.ui.testLanguage", "zh_CN"));
     static { HistoryText.setTranslator(ReDebugBundle::message); }
     private ReDebugBundle() {}
     static Language language() {
-        if (System.getProperty("redebug.ui.testLanguage") != null || ApplicationManager.getApplication() == null) return fallback;
-        return Language.parse(PropertiesComponent.getInstance().getValue(PREFERENCE, "zh_CN"));
+        return Language.parse(ReDebugMessages.language());
     }
     static void language(Language language) {
-        if (System.getProperty("redebug.ui.testLanguage") != null || ApplicationManager.getApplication() == null) fallback = language;
-        else PropertiesComponent.getInstance().setValue(PREFERENCE, language.code, "zh_CN");
+        ReDebugMessages.language(language.code);
         Runnable refresh = () -> {
             List<JComponent> roots;
             synchronized (ROOTS) { roots = new ArrayList<>(ROOTS.keySet()); }
@@ -43,12 +35,10 @@ final class ReDebugBundle {
         catch (Exception failure) { throw new IllegalStateException("Cannot refresh ReDebug language", failure); }
     }
     static String message(String key, Object... arguments) {
-        ResourceBundle bundle = language() == Language.CHINESE ? CHINESE : ENGLISH;
-        String pattern = bundle.containsKey(key) ? bundle.getString(key) : key;
-        if (arguments.length == 0) return pattern;
+        if (arguments.length == 0) return ReDebugMessages.message(key);
         Object[] rendered = arguments.clone();
         for (int i = 0; i < rendered.length; i++) if (rendered[i] instanceof Presentation text) rendered[i] = text.value();
-        return String.format(Locale.ROOT, pattern, rendered);
+        return ReDebugMessages.message(key, rendered);
     }
     static Presentation sourceMessage(String message) {
         String suffix = " · source matches launch checkout (compiled version unverified)";

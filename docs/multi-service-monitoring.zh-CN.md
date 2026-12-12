@@ -65,3 +65,13 @@ SHA-256：`56d97551a9bedb17994de921b2fec37cf1cd929f0d36f2f6a28dc493555d1c39`。
 ## 0.6 连续录制
 
 支持选择多个服务后点击“开始连续录制”；每个服务按请求独立采集并发调用。“停止录制”关闭新录制接收并保留已有请求排空。单次按钮仍保留原有语义。详见[连续录制说明](continuous-recording.zh-CN.md)。
+
+### 从请求详情跳转到关联服务
+
+启用 HTTP 跨服务关联后，打开一条录制的「请求详情」，点击「关联服务」。菜单按同一 trace ID 查找本地录制，通过 span 与 parent span 区分直接上下游，并显示接口和 HTTP 状态。选择一项即可打开该服务的历史录制。如果已知父 span 但本地缺少对应录制，菜单会显示父 span ID。仅有普通关联 ID 的旧录制仍可使用录制列表菜单中的「关联服务录制」搜索。
+
+双 JVM 回归 `python3 scripts/test-multi-process.py` 在同一服务、同一接口并发发送三条请求，共享 W3C trace ID，但各用独立请求 ID。验收要求单次录制只保存预先指定的 UUID，录制清单同时保留 `debugRequestId` 和 W3C `correlationId`。该脚本还验证两个服务的 Agent 实例隔离。`python3 scripts/test-http-trace.py` 验证真实双服务的 HTTP 传播和录制关联。
+
+桌面验收使用本机 IntelliJ IDEA 的隔离配置加载插件 ZIP，并导入真实双 JVM HTTP 验收产生的 10 条录制。通过「请求详情 → 关联服务」从服务 0 的 `TraceDiagnosticsController.hop` 跳到服务 1 的 `TraceDiagnosticsController.echo`，确认历史页切换并显示下游方法入口与第 53、54 行的采集帧。
+
+关联录制含有失败调用时，历史页会直接定位首个失败调用的最后一帧。若当前录制没有本地直接下游，可选择打开本地最后一帧。工具窗口测试覆盖两条路径。包含该更新的 ZIP 已通过 Plugin Verifier 1.411 对 IC-231.9392.1 和 IU-262.9437.185 的检查，SHA-256 为 `2ae845ae56e1968c65c336fdff591de08a905ee871f3be778963bb444f085747`。

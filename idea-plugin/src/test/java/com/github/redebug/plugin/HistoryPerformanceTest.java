@@ -5,6 +5,8 @@ import org.junit.rules.TemporaryFolder;
 import javax.swing.*;
 import java.io.BufferedWriter;
 import java.nio.file.*;
+import java.util.Arrays;
+import java.util.Random;
 import java.util.concurrent.*;
 import static org.junit.Assert.*;
 
@@ -16,21 +18,40 @@ public class HistoryPerformanceTest {
         HistoryDebugPanel[] panel = new HistoryDebugPanel[1];
         CountDownLatch loaded = new CountDownLatch(1), eventThreadResponsive = new CountDownLatch(1);
         long start = System.nanoTime();
+        long[] readyNanos = new long[1];
         try {
             SwingUtilities.invokeAndWait(() -> {
                 panel[0] = new HistoryDebugPanel(new HistoryDebugPanel.SourceNavigation() {
                     public String navigate(CallNode call, int line) { return "test source"; }
                     public void clear() {}
                 }, ignored -> {});
-                panel[0].open(p, trace -> loaded.countDown());
+                panel[0].open(p, trace -> {
+                    readyNanos[0] = System.nanoTime() - start;
+                    loaded.countDown();
+                });
                 SwingUtilities.invokeLater(eventThreadResponsive::countDown);
             });
             assertTrue("event thread blocked during load", eventThreadResponsive.await(2, TimeUnit.SECONDS));
             assertTrue("large history did not load", loaded.await(20, TimeUnit.SECONDS));
-            long loadedNanos = System.nanoTime() - start;
+            long loadedNanos = readyNanos[0];
             SwingUtilities.invokeAndWait(() -> {
                 assertEquals(190000, panel[0].session().index.all.size());
-                panel[0].jump(150001); assertEquals(150001, panel[0].session().cursor().snapshotId);
+                long firstJumpStart = System.nanoTime();
+                panel[0].jump(150001);
+                long firstJumpNanos = System.nanoTime() - firstJumpStart;
+                assertEquals(150001, panel[0].session().cursor().snapshotId);
+                Random random = new Random(42);
+                long[] jumpNanos = new long[100];
+                for (int i = 0; i < jumpNanos.length; i++) {
+                    int snapshotId = 10001 + random.nextInt(190000);
+                    long jumpStart = System.nanoTime();
+                    panel[0].jump(snapshotId);
+                    jumpNanos[i] = System.nanoTime() - jumpStart;
+                    assertEquals(snapshotId, panel[0].session().cursor().snapshotId);
+                }
+                Arrays.sort(jumpNanos);
+                System.out.printf("HISTORY_JUMP_PERF: firstJumpMs=%.3f randomJumpP95Ms=%.3f%n",
+                    firstJumpNanos / 1_000_000d, jumpNanos[94] / 1_000_000d);
                 panel[0].first(); panel[0].last();
                 CallGraphCanvas graph = new CallGraphCanvas(); graph.setTrace(panel[0].session().index.trace);
                 assertNull(graph.getToolTipText()); graph.close();

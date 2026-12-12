@@ -26,6 +26,23 @@ public class CodexMcpServerTest {
             assertTrue(server.configuration().contains(server.url()));
         }
     }
+    @Test public void claudeConfigurationConnectsToTheAuthenticatedHttpEndpoint() throws Exception {
+        try (var server = new CodexMcpServer(BACKEND)) {
+            var config = JsonParser.parseString(server.claudeConfiguration()).getAsJsonObject()
+                .getAsJsonObject("mcpServers").getAsJsonObject("redebug_idea");
+            assertEquals("http", config.get("type").getAsString());
+            var request = HttpRequest.newBuilder(URI.create(config.get("url").getAsString()))
+                .header("Authorization", config.getAsJsonObject("headers").get("Authorization").getAsString())
+                .header("Accept", "application/json, text/event-stream")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"))
+                .build();
+            var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode());
+            assertEquals("test", JsonParser.parseString(response.body()).getAsJsonObject()
+                .getAsJsonObject("result").getAsJsonArray("tools").get(0).getAsString());
+        }
+    }
     @Test public void handlesMcpLifecycleToolsAndErrors() throws Exception {
         try (var server = new CodexMcpServer(BACKEND)) {
             String init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}";

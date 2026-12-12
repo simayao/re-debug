@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.LinkOption;
 import java.util.Properties;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -23,13 +24,15 @@ final class RecordingSummary {
     static RecordingSummary load(Path directory) throws IOException {
         Properties properties = new Properties();
         Path legacy = directory.resolve("metadata.properties");
-        if (Files.isRegularFile(legacy)) {
+        if (Files.isRegularFile(legacy, LinkOption.NOFOLLOW_LINKS)) {
             try (InputStream input = Files.newInputStream(legacy)) { properties.load(input); }
         }
-        if (Files.isRegularFile(directory.resolve("recording.json"))) {
+        if (Files.isRegularFile(directory.resolve("recording.json"), LinkOption.NOFOLLOW_LINKS)) {
             JsonObject manifest = JsonParser.parseString(new String(
                 Files.readAllBytes(directory.resolve("recording.json")), StandardCharsets.UTF_8)).getAsJsonObject();
+            if (manifest.has("id")) properties.setProperty("recording.id", manifest.get("id").getAsString());
             if (manifest.has("correlationId")) properties.setProperty("correlation.id", manifest.get("correlationId").getAsString());
+            if (manifest.has("debugRequestId")) properties.setProperty("debug.request.id", manifest.get("debugRequestId").getAsString());
             JsonObject trace = manifest.getAsJsonObject("httpTrace");
             if (trace != null) for (String key : new String[]{"traceId", "spanId", "parentSpanId"})
                 if (trace.has(key)) properties.setProperty("httpTrace." + key, trace.get(key).getAsString());
@@ -52,8 +55,11 @@ final class RecordingSummary {
                 if (request.has("metadataTruncated")) properties.setProperty("request.metadata.truncated", request.get("metadataTruncated").getAsString());
             }
             if (response != null && response.has("status")) properties.setProperty("response.status", response.get("status").getAsString());
+            if (response != null && response.has("dispatchStatus"))
+                properties.setProperty("response.dispatch.status", response.get("dispatchStatus").getAsString());
             if (manifest.has("durationNanos")) properties.setProperty("duration.nanos", manifest.get("durationNanos").getAsString());
         }
+        if ("-1".equals(properties.getProperty("response.status"))) properties.remove("response.status");
         return new RecordingSummary(directory, properties);
     }
 

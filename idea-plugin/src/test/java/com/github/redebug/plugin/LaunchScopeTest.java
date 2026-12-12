@@ -16,6 +16,8 @@ public class LaunchScopeTest {
         assertEquals("app", RecorderSettings.launchOptions(defaults, "Payments", "payments").includes());
         module.enabled = false; assertFalse(RecorderSettings.launchOptions(defaults, "Orders run", "orders").enabled());
         defaults.enabled = false; assertFalse(RecorderSettings.launchOptions(defaults, "Orders debug", "orders").enabled());
+        assertTrue(RecorderSettings.launchOptions(defaults, "Orders debug", "orders", true).enabled());
+        assertFalse(RecorderSettings.launchOptions(defaults, "Orders run", "orders", true).enabled());
     }
     @Test public void rejectsBlankAndDuplicateOverridesAndRoundTripsValues() throws Exception {
         javax.swing.SwingUtilities.invokeAndWait(() -> {

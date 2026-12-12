@@ -11,16 +11,30 @@ final class PaneGroup extends JPanel {
     private final List<PaneGroup> focusedAncestors = new ArrayList<>();
     private boolean horizontal;
     private final boolean historyLayout;
+    private final boolean paneHeaders;
     private int focused = -1;
     private boolean[] beforeFocus;
 
     PaneGroup(boolean horizontal, boolean historyLayout) {
-        super(new GridBagLayout()); this.horizontal = horizontal; this.historyLayout = historyLayout;
+        this(horizontal, historyLayout, true);
+    }
+
+    PaneGroup(boolean horizontal, boolean historyLayout, boolean paneHeaders) {
+        super(new GridBagLayout());
+        this.paneHeaders = paneHeaders;
+        this.horizontal = horizontal; this.historyLayout = historyLayout;
         setMinimumSize(new Dimension(0, 0));
     }
     void addPane(String title, JComponent content) {
         Pane pane = new Pane(title, content); panes.add(pane); add(pane); updateLayout();
     }
+    void showPane(int index) {
+        if (focused != index) {
+            focused = index;
+            updateLayout();
+        }
+    }
+
     void setHorizontal(boolean value) { if (horizontal != value) { horizontal = value; updateLayout(); } }
     private void focus(int index, boolean propagate) {
         if (focused == index) { restore(); return; }
@@ -90,7 +104,7 @@ final class PaneGroup extends JPanel {
                 button.setPreferredSize(new Dimension(28, 24));
                 button.setFocusable(true); controls.add(button);
             }
-            header.add(controls, BorderLayout.EAST); add(header, BorderLayout.NORTH); add(content, BorderLayout.CENTER);
+            header.add(controls, BorderLayout.EAST); if (paneHeaders) add(header, BorderLayout.NORTH); add(content, BorderLayout.CENTER);
             collapse.addActionListener(event -> {
                 int index = panes.indexOf(this); if (focused >= 0) restore();
                 panes.get(index).expanded = !panes.get(index).expanded; updateLayout();

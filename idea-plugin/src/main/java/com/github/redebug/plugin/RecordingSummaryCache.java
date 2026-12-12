@@ -25,7 +25,7 @@ final class RecordingSummaryCache {
         List<Failure> failures = new ArrayList<>();
         if (Files.isDirectory(root)) {
             try (var paths = Files.list(root)) {
-                for (Path path : paths.filter(Files::isDirectory)
+                for (Path path : paths.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
                         .filter(p -> !p.getFileName().toString().startsWith("."))
                         .sorted(Comparator.comparing((Path p) -> p.getFileName().toString()).reversed()).toList()) {
                     checkCancelled();
@@ -33,8 +33,12 @@ final class RecordingSummaryCache {
                         Fingerprint fingerprint = fingerprint(path);
                         if (fingerprint.metadata == null && fingerprint.manifest == null) continue;
                         Entry cached = entries.get(path);
-                        RecordingSummary summary = cached != null && cached.fingerprint.equals(fingerprint)
-                            ? cached.summary : RecordingSummary.load(path);
+                        if (cached != null && cached.fingerprint.equals(fingerprint)) {
+                            next.put(path, cached);
+                            result.add(cached.summary);
+                            continue;
+                        }
+                        RecordingSummary summary = RecordingSummary.load(path);
                         if (fingerprint.equals(fingerprint(path))) next.put(path, new Entry(fingerprint, summary));
                         result.add(summary);
                     } catch (IOException | RuntimeException incomplete) {
@@ -56,7 +60,8 @@ final class RecordingSummaryCache {
     }
     private static Stamp stamp(Path file) throws IOException {
         try {
-            BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
+            BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attributes.isRegularFile()) return null;
             return new Stamp(attributes.lastModifiedTime(), attributes.size(), attributes.fileKey());
         } catch (NoSuchFileException missing) { return null; }
     }

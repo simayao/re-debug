@@ -12,7 +12,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 
 ## 当前能力
 
-- Codex 可通过本地 MCP 调用 IDEA 的 Java 调试会话：条件断点、暂停帧和变量修改、按条件自动赋值、Reset Frame 后修改输入并重新执行、继续与单步，以及 Agent 动态快照探针。接入方式见 [Codex 调试说明](docs/codex-idea-debug.zh-CN.md)。
+- Claude Code 和 Codex 可通过本地 MCP 启停 IDEA 的 Spring Boot / Java Application 运行配置，并使用原生 Java 调试器设置条件断点、等待暂停、读取和修改变量、单步或安装动态快照探针。见 [AI 调试接入说明](docs/codex-idea-debug.zh-CN.md)。
 
 - Controller 方法左侧提供 HTTP 调用按钮，可编辑请求直接发送，或通过已运行服务的 Agent 调用并记录；无需 IDEA 启动目标服务。详见[接口直接调用](docs/controller-http-invocation.zh-CN.md)。
 
@@ -20,7 +20,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 - 插件兼容范围从 IntelliJ IDEA 2023.1 开始，`since-build=231`。
 - 以 IntelliJ IDEA 2023.1.5 作为最老编译基线。
 - 开发运行与真实窗口验收统一使用 IntelliJ IDEA 2026；当前验收版本为 2026.2.1。编译基线与安装兼容范围保持不变。
-- 自动向 IDEA 的 Java Run/Debug Configuration 注入 `-javaagent`。
+- Java `Application` 配置支持用 R 图标选择 **ReDebug 增强**。该模式用 ReDebug Agent 启动应用，适合按次启用录制。普通 Run 和 Debug 的自动注入仍可在采集设置中配置。
 - 支持 Spring Boot 2 的 `javax.servlet`。
 - 支持 Spring Boot 3/4 的 `jakarta.servlet`。
 - 支持单次录制，以及“开始连续录制 / 停止录制”；连续模式为并发 Spring MVC 请求独立生成录制、调用栈和变量快照。
@@ -85,6 +85,8 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
    idea-plugin/build/distributions/idea-plugin-0.6.0-SNAPSHOT.zip
    ```
 
+   请安装 `build/distributions` 下的完整 ZIP。`build/libs` 下的单独 JAR 缺少运行依赖，可能导致 ReDebug 窗口显示 `Nothing to show`，IDE 日志记录 `NoClassDefFoundError`。
+
 4. 重启 IDEA。
 
 5. 打开：
@@ -99,7 +101,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
    com.acme.order,com.acme.shared
    ```
 
-7. 点击 `Save settings`，然后重新 Run 或 Debug Spring Boot 应用。
+7. 点击 `Save settings`。选中 Spring Boot 应用对应的 Java `Application` 配置，在 IDEA 的运行工具栏或 `main` 方法旁的运行菜单中选择带 R 图标的 **ReDebug 增强**。如果需要 Java 断点，启用采集设置中的 Run/Debug 自动注入并使用 Debug 启动。
 
 8. 切换到 `Online operations`，点击 `Discover processes` 并选择目标进程，再点击 `Check Agent` 验证连接。默认自动分配控制端口。
 

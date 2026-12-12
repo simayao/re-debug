@@ -11,6 +11,15 @@ public class VariableTimelineTest {
             value == null ? List.of() : List.of(new CapturedValue("count", new JsonPrimitive(value))));
     }
 
+    @Test public void largeValuesHaveBoundedPreviewsAndKeepTheirOriginalContent() {
+        var json = new JsonPrimitive("a".repeat(100_000));
+        var value = new VariableTimeline.Value(VariableTimeline.Kind.CAPTURED, json);
+        var change = new VariableTimeline.Change(2, 20, 0, value);
+        assertTrue(change.toString().endsWith("\"" + "a".repeat(1023) + "…"));
+        assertSame(change.toString(), change.toString());
+        assertSame(json, change.value().captured());
+    }
+
     @Test public void showsOnlyCapturedChangesAndPreservesMissingAndReappearingStates() {
         var page = VariableTimeline.read(List.of(frame(2, 1), frame(3, 1), frame(4, 2), frame(5, null), frame(6, null), frame(7, 2)),
             "count", 0, null, 500, 10000);

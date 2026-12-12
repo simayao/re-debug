@@ -62,6 +62,19 @@ public class SourceResolverTest extends BasePlatformTestCase {
         resolver.clear();
     }
 
+    public void testSourceHashCacheFollowsDocumentChanges() {
+        com.intellij.psi.PsiFile file = myFixture.addFileToProject("qa/HashCache.java",
+            "package qa; public class HashCache { }");
+        com.intellij.openapi.editor.Document document =
+            com.intellij.psi.PsiDocumentManager.getInstance(getProject()).getDocument(file);
+        assertNotNull(document);
+        String initial = SourceHashCache.hash(document);
+        assertEquals(initial, SourceHashCache.hash(document));
+        com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(getProject(),
+            () -> document.insertString(0, "// changed\n"));
+        assertFalse(initial.equals(SourceHashCache.hash(document)));
+    }
+
     public void testHistoryWorkerNavigatesSourceThroughIdeScheduler() throws Exception {
         myFixture.addFileToProject("qa/AsyncSource.java", "package qa; public class AsyncSource {\n public int load() {\n  return 1;\n }\n}");
         java.nio.file.Path directory = java.nio.file.Files.createTempDirectory("history-safe-navigation");
