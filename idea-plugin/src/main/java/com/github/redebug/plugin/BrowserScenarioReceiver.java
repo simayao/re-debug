@@ -14,18 +14,34 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 final class BrowserScenarioReceiver implements AutoCloseable {
     private static final int MAX_BYTES = 8 * 1024 * 1024;
     private static final String ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+    private static final Pattern TOKEN = Pattern.compile("[a-f0-9]{64}");
     private final HttpServer server;
     private final Path directory;
-    private final String token = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "");
+    private final String token;
+    private final Consumer<Path> listener;
     private String pairedOrigin;
 
     BrowserScenarioReceiver(Path directory) throws IOException {
+        this(directory, 0, null, null);
+    }
+
+    /**
+     * @param port     0 binds an ephemeral port; a fixed port lets the extension pairing survive IDEA restarts
+     * @param token    previously issued 64-hex token, or {@code null} to generate a fresh one
+     * @param listener invoked on the server thread after a scenario snapshot is written
+     */
+    BrowserScenarioReceiver(Path directory, int port, String token, Consumer<Path> listener) throws IOException {
         this.directory = directory;
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 8);
+        this.listener = listener;
+        this.token = token != null && TOKEN.matcher(token).matches() ? token
+            : (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "");
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", Math.max(0, Math.min(port, 65535))), 8);
         server.createContext("/scenario", this::receive);
         server.start();
     }
@@ -85,6 +101,7 @@ final class BrowserScenarioReceiver implements AutoCloseable {
                 Files.deleteIfExists(temporary);
             }
             pairedOrigin = origin;
+            if (listener != null) listener.accept(destination);
             return 204;
         } catch (RuntimeException invalid) {
             return 400;

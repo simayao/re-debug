@@ -1,4 +1,5 @@
 const tabId = chrome.devtools.inspectedWindow.tabId;
+const CONNECTION_KEY = 'redebug.connection';
 let scenario, active = false, panel, uploading = false;
 let revision = 0, acknowledged = 0;
 let inspectedUrl = '';
@@ -155,6 +156,15 @@ chrome.devtools.panels.create('ReDebug', '', 'panel.html', devtoolsPanel => {
   devtoolsPanel.onShown.addListener(window => {
     panel = window;
     const button = id => window.document.getElementById(id);
+    chrome.storage.local.get(CONNECTION_KEY, stored => {
+      if (!window.document.getElementById('connection').value && stored[CONNECTION_KEY]) {
+        window.document.getElementById('connection').value = stored[CONNECTION_KEY];
+        sync();
+      }
+    });
+    button('connection').addEventListener('change', () => {
+      chrome.storage.local.set({[CONNECTION_KEY]: window.document.getElementById('connection').value.trim()});
+    });
     button('authorize').onclick = () => {
       if (!/^https?:/.test(inspectedUrl)) return report('Open an HTTP or HTTPS page.');
       const url = new URL(inspectedUrl);

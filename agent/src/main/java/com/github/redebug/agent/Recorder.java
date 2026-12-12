@@ -577,12 +577,24 @@ public final class Recorder {
             try {
                 Class<?> api = servletResponseType(response);
                 if (!Boolean.TRUE.equals(api.getMethod("isCommitted").invoke(response))) {
-                    api.getMethod("setHeader", String.class, String.class)
-                        .invoke(response, "X-ReDebug-Recording-ID", recording.id);
+                    Method setHeader = api.getMethod("setHeader", String.class, String.class);
+                    // Browsers hide custom headers from cross-origin DevTools/fetch unless they are exposed.
+                    setHeader.invoke(response, "Access-Control-Expose-Headers", exposedHeaders(response, setHeader));
+                    setHeader.invoke(response, "X-ReDebug-Recording-ID", recording.id);
                 }
             } catch (ReflectiveOperationException | RuntimeException ignored) {
                 // The recording is still available if the container cannot set a response header.
             }
+        }
+
+        private static String exposedHeaders(Object response, Method setHeader) throws ReflectiveOperationException {
+            // The application may already expose its own headers before this advice runs.
+            Method getHeader = response.getClass().getMethod("getHeader", String.class);
+            Object existing = getHeader.invoke(response, "Access-Control-Expose-Headers");
+            String previous = existing instanceof String && !((String) existing).trim().isEmpty()
+                ? (String) existing : "X-ReDebug-Request-ID";
+            return previous.toLowerCase(java.util.Locale.ROOT).contains("x-redebug-recording-id")
+                ? previous : previous + ", X-ReDebug-Recording-ID";
         }
 
         private static Class<?> servletResponseType(Object response) {

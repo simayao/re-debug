@@ -71,6 +71,9 @@ final class AgentInjectionSupport {
             if (roots.isEmpty()) System.err.println("[ReDebug] No project output directories found; project-only capture will skip all classes.");
         }
         options += ";asyncWaitMillis=" + settings.asyncWaitMillis + ";maxAsyncTasks=" + settings.maxAsyncTasks;
+        // Publish X-ReDebug-Recording-ID (plus Access-Control-Expose-Headers) so the browser
+        // extension can correlate requests with Java recordings without manual JVM options.
+        javaParameters.getVMParametersList().add("-Dredebug.browser.recordingHeader=true");
         Path sources = LaunchSources.capture(runConfiguration.getProject(), scope.includes(), launchModule);
         if (sources != null) options += ";sourceIndex64=" + encode(sources.toString());
         options += ";redactedFields64=" + encode(settings.redactedFields) + ";redactJdbcParameters=" + settings.redactJdbcParameters;

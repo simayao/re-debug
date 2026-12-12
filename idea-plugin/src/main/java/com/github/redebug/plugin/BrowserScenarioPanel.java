@@ -6,11 +6,6 @@ import com.google.gson.JsonParser;
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
 import java.awt.BorderLayout;
-import java.awt.Component;
-import java.awt.Container;
-import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Insets;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -26,6 +21,7 @@ final class BrowserScenarioPanel extends JPanel implements AutoCloseable {
     private final com.intellij.ide.util.PropertiesComponent preferences;
     private static final String FRONTEND_ROOT = "redebug.browser.frontendRoot";
     private static final String WEBSTORM_LAUNCHER = "redebug.browser.webStormLauncher";
+    private static final String PAIRING = "redebug.browser.pairing";
     private final JTextField connection = new JTextField(14);
     private final JLabel status = new JLabel();
     private final DefaultComboBoxModel<Path> files = new DefaultComboBoxModel<>();
@@ -75,7 +71,7 @@ final class BrowserScenarioPanel extends JPanel implements AutoCloseable {
         frontend.addActionListener(event -> openVue(frontend));
         JButton frontendSettings = ReDebugBundle.button("browser.vue.settings");
         frontendSettings.addActionListener(event -> configureFrontend());
-        JPanel controls = new JPanel(new WrapLayout(FlowLayout.LEFT, 8, 4));
+        JPanel controls = new JPanel(new WrappingFlowLayout());
         controls.add(connect); controls.add(refresh); controls.add(connection);
         controls.add(chooser); controls.add(history); controls.add(frontend); controls.add(frontendSettings);
         add(controls, BorderLayout.NORTH);
@@ -204,12 +200,25 @@ final class BrowserScenarioPanel extends JPanel implements AutoCloseable {
     private void connect() {
         try {
             if (receiver != null) receiver.close();
-            receiver = new BrowserScenarioReceiver(directory.get());
+            String[] previous = preferences.getValue(PAIRING, "").split(":");
+            int port = previous.length == 2 && previous[0].matches("\\d{1,5}") ? Integer.parseInt(previous[0]) : 0;
+            String token = previous.length == 2 && previous[1].matches("[a-f0-9]{64}") ? previous[1] : null;
+            receiver = new BrowserScenarioReceiver(directory.get(), port, token, this::scenarioReceived);
+            preferences.setValue(PAIRING, receiver.connection());
             connection.setText(receiver.connection());
             connection.selectAll();
         } catch (IOException error) {
             status.setText(error.getMessage());
         }
+    }
+
+    /** Invoked on the receiver's server thread after a scenario snapshot is written. */
+    private void scenarioReceived(Path file) {
+        SwingUtilities.invokeLater(() -> {
+            if (closed) return;
+            if (files.getIndexOf(file) < 0) refresh();
+            if ((Path) files.getSelectedItem() == null) load(file);
+        });
     }
 
     private void refresh() {
@@ -324,52 +333,5 @@ final class BrowserScenarioPanel extends JPanel implements AutoCloseable {
     @Override public void close() {
         closed = true;
         if (receiver != null) receiver.close();
-    }
-
-    /**
-     * FlowLayout that re-wraps on resize and reports the preferred height of the
-     * wrapped layout, so controls placed in BorderLayout.NORTH are never clipped
-     * by the center component.
-     */
-    private static final class WrapLayout extends FlowLayout {
-        WrapLayout(int align, int hgap, int vgap) { super(align, hgap, vgap); }
-
-        @Override public Dimension preferredLayoutSize(Container target) { return layoutSize(target, true); }
-
-        @Override public Dimension minimumLayoutSize(Container target) {
-            Dimension size = layoutSize(target, false);
-            size.width -= getHgap() * 2;
-            return size;
-        }
-
-        private Dimension layoutSize(Container target, boolean preferred) {
-            synchronized (target.getTreeLock()) {
-                Dimension size = new Dimension(0, 0);
-                int width = target.getWidth() - getHgap() * 2;
-                if (width <= 0) width = Integer.MAX_VALUE;
-                int rowWidth = 0, rowHeight = 0;
-                for (int i = 0; i < target.getComponentCount(); i++) {
-                    Component c = target.getComponent(i);
-                    if (!c.isVisible()) continue;
-                    Dimension d = preferred ? c.getPreferredSize() : c.getMinimumSize();
-                    if (rowWidth > 0) {
-                        if (rowWidth + getHgap() + d.width > width) {
-                            size.width = Math.max(size.width, rowWidth);
-                            size.height += rowHeight + getVgap();
-                            rowWidth = 0;
-                            rowHeight = 0;
-                        }
-                    }
-                    rowWidth += (rowWidth > 0 ? getHgap() : 0) + d.width;
-                    rowHeight = Math.max(rowHeight, d.height);
-                }
-                size.width = Math.max(size.width, rowWidth);
-                size.height += rowHeight;
-                Insets insets = target.getInsets();
-                size.width += insets.left + insets.right + getHgap() * 2;
-                size.height += insets.top + insets.bottom + getVgap() * 2;
-                return size;
-            }
-        }
     }
 }
