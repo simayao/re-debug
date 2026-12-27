@@ -37,8 +37,42 @@ class RecordingResourceTest {
         assertEquals(0, Recorder.inFlight());
     }
 
+    @Test void slowServletMetadataReservesCapacityWithoutHoldingTheControlLock() throws Exception {
+        configure("maxConcurrentRecordings=2");
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> slow = pool.submit(() -> {
+                Recorder.RequestScope scope = Recorder.beginRequest(new Object() {
+                    public String getMethod() throws InterruptedException {
+                        entered.countDown();
+                        release.await(5, TimeUnit.SECONDS);
+                        return "GET";
+                    }
+                });
+                try { assertTrue(Recorder.isActive()); }
+                finally { Recorder.finish(scope, null, null); }
+            });
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            pool.submit(() -> {
+                assertEquals(1, Recorder.inFlight());
+                Recorder.RequestScope other = Recorder.beginRequest(new RecorderTest.FakeRequest());
+                try { assertTrue(Recorder.isActive()); assertEquals(2, Recorder.inFlight()); }
+                finally { Recorder.finish(other, null, null); }
+                Recorder.disarm();
+                assertFalse(Recorder.armNext());
+            }).get(2, TimeUnit.SECONDS);
+            release.countDown();
+            slow.get(2, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            pool.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test void skipPolicyDoesNotWaitForSlowRecording() throws Exception {
-        configure("admissionPolicy=skip");
+        configure("");
         first = Recorder.beginRequest(new RecorderTest.FakeRequest());
         long before = Recorder.skippedAdmissions();
         ExecutorService pool = Executors.newSingleThreadExecutor();
@@ -115,6 +149,7 @@ class RecordingResourceTest {
 
     @Test void resourceOptionsHaveSafeDefaultsAndBounds() {
         AgentConfig defaults = AgentConfig.parse(null);
+        assertEquals(AgentConfig.AdmissionPolicy.SKIP, defaults.admissionPolicy);
         assertEquals(5000, defaults.admissionWaitMillis);
         assertEquals(512L * 1024 * 1024, defaults.maxBufferedBytes);
         assertEquals(0, defaults.retentionCount);

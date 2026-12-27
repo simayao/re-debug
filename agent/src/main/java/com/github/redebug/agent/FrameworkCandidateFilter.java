@@ -13,9 +13,6 @@ final class FrameworkCandidateFilter implements AgentBuilder.RawMatcher {
             || name.startsWith("sun.") || name.startsWith("jdk.") || name.startsWith("com.sun.")
             || name.startsWith("net.bytebuddy.") || name.startsWith("org.objectweb.asm.") || name.startsWith("com.github.redebug.agent.")) return true;
         if (name.equals("org.springframework.web.servlet.DispatcherServlet")) return false;
-        if (name.equals("com.amarsoft.osf.client.HttpClient")
-            || name.equals("com.amarsoft.osf.server.MicroServiceServlet")
-            || name.equals("com.amarsoft.osf.server.WebserviceServlet")) return false;
         try {
             ClassHierarchy hierarchy = new ClassHierarchy(loader);
             String source = name.replace('.', '/');

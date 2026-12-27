@@ -6,6 +6,7 @@ import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.*;
 
 /** Opt-in retention of completed, recognizable recordings; never follows symbolic links. */
 final class RecordingRetention {
@@ -15,6 +16,48 @@ final class RecordingRetention {
         "source-files.properties", ".snapshot-index-v1"));
 
     private RecordingRetention() {}
+
+    // One agent configuration per JVM. Coalesce bursts and keep at most one pending pass.
+    private static final ScheduledExecutorService WORKER = Executors.newSingleThreadScheduledExecutor(job -> {
+        Thread thread = new Thread(job, "redebug-retention");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static Path latest;
+    private static boolean scheduled;
+
+    // Pair publication with protection so a running pass cannot remove a newly visible directory.
+    static synchronized Path publish(AgentConfig config, Path temporary, Path destination) throws IOException {
+        try { Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE); }
+        catch (AtomicMoveNotSupportedException unsupported) { Files.move(temporary, destination); }
+        schedule(config, destination);
+        return destination;
+    }
+
+    private static synchronized boolean isLatest(Path path) { return path.equals(latest); }
+
+    private static void schedule(AgentConfig config, Path published) {
+        if (config.retentionDays == 0 && config.retentionCount == 0 && config.retentionBytes == 0) return;
+        latest = published;
+        if (scheduled) return;
+        try {
+            scheduled = true;
+            WORKER.schedule(() -> {
+                Path protectedPath;
+                synchronized (RecordingRetention.class) {
+                    protectedPath = latest;
+                    scheduled = false;
+                }
+                try { clean(config, protectedPath); }
+                catch (IOException | RuntimeException failure) {
+                    System.err.println("[ReDebug] Retention cleanup failed: " + failure.getMessage());
+                }
+            }, 1, TimeUnit.SECONDS);
+        } catch (RuntimeException failure) {
+            scheduled = false;
+            System.err.println("[ReDebug] Cannot schedule retention: " + failure.getMessage());
+        }
+    }
 
     static void clean(AgentConfig config, Path protectedRecording) throws IOException {
         if (config.retentionDays == 0 && config.retentionCount == 0 && config.retentionBytes == 0) return;
@@ -60,7 +103,7 @@ final class RecordingRetention {
             if (!entry.deletable || (!expired && (config.retentionCount == 0 || count <= config.retentionCount)
                     && (config.retentionBytes == 0 || bytes <= config.retentionBytes))) continue;
             // Re-check protection immediately before deletion. Unknown files make a recording ineligible.
-            if (Files.exists(entry.path.resolve(".pinned"), LinkOption.NOFOLLOW_LINKS)) continue;
+            if (isLatest(entry.path) || Files.exists(entry.path.resolve(".pinned"), LinkOption.NOFOLLOW_LINKS)) continue;
             List<Path> files = new ArrayList<Path>();
             try (DirectoryStream<Path> children = Files.newDirectoryStream(entry.path)) {
                 for (Path child : children) {

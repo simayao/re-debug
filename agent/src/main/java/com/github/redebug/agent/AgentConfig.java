@@ -11,7 +11,7 @@ import java.util.List;
 final class AgentConfig {
     enum StackMode { TRACE, FULL }
     enum AdmissionPolicy { WAIT, SKIP }
-    AdmissionPolicy admissionPolicy = AdmissionPolicy.WAIT;
+    AdmissionPolicy admissionPolicy = AdmissionPolicy.SKIP;
     long admissionWaitMillis = 5000;
     long maxBufferedBytes = 512L * 1024 * 1024;
     long minFreeDiskBytes = 256L * 1024 * 1024;
@@ -82,7 +82,7 @@ final class AgentConfig {
         int maxAsyncTasks = 1024;
         int maxConcurrentRecordings = 64;
         StackMode stackMode = StackMode.TRACE;
-        AdmissionPolicy admissionPolicy = AdmissionPolicy.WAIT;
+        AdmissionPolicy admissionPolicy = AdmissionPolicy.SKIP;
         long admissionWaitMillis = 5000, maxBufferedBytes = 512L * 1024 * 1024;
         long minFreeDiskBytes = 256L * 1024 * 1024, retentionBytes = 0;
         int retentionDays = 0, retentionCount = 0;

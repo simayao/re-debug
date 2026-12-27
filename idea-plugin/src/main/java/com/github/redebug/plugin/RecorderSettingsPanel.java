@@ -81,7 +81,7 @@ final class RecorderSettingsPanel extends JPanel implements AutoCloseable {
         addSetting(capture, "Startup instrumentation", startupMode, "Lazy defers enhancement until Prepare or Record; eager enhances classes as they load.");
         addSetting(capture, "Stack capture", stackMode, "Trace records instrumented calls; full also captures JVM stacks.");
         addSetting(capture, "Project code only", projectOnly, "Capture classes from project module output directories only; unknown locations and JAR files are excluded. Restart the target application to apply.");
-        addSetting(capture, "Concurrent recordings", concurrency, "Active and queued recordings limit; requests wait for capacity when full.");
+        addSetting(capture, "Concurrent recordings", concurrency, "recording.capacity.hint");
         addSetting(capture, "Async wait (ms)", asyncWait, "Wait for asynchronous work after the request completes.");
         addSetting(capture, "Historical source root", historicalSourceRoot, "Optional checkout matching the recorded source fingerprints.");
         ReDebugBundle.tab(groups, "Capture", ReDebugUi.scroll(capture));
@@ -207,6 +207,9 @@ final class RecorderSettingsPanel extends JPanel implements AutoCloseable {
             requestPath.getText(), requestHeader.getText(), requestHeaderValue.getText());
     }
 
+    private Runnable onDirectoryChanged = () -> {};
+    void onDirectoryChanged(Runnable callback) { onDirectoryChanged = callback; }
+
     boolean save() {
         RecorderSettings.Data data = settings.data();
         final RecorderSettingsValidation.Values validated;
@@ -232,6 +235,7 @@ final class RecorderSettingsPanel extends JPanel implements AutoCloseable {
         data.excludePackages = excludedPackages.getText().trim();
         data.enabled = enabled.isSelected();
         data.projectOnly = projectOnly.isSelected();
+        Path previous = settings.outputDirectoryPath();
         data.outputDirectory = output.getText().trim();
         data.includePackages = packages.getText().trim();
         data.replayBaseUrl = baseUrl.getText().trim();
@@ -240,6 +244,7 @@ final class RecorderSettingsPanel extends JPanel implements AutoCloseable {
         data.requestMethod = requestMethod.getText().trim(); data.requestPath = requestPath.getText().trim();
         data.requestHeader = requestHeader.getText().trim(); data.requestHeaderValue = requestHeaderValue.getText().trim();
         data.historicalSourceRoot = historicalSourceRoot.getText().trim();
+        if (!previous.equals(settings.outputDirectoryPath())) onDirectoryChanged.run();
         if (settingsMonitor != null) settingsMonitor.markSaved();
         status.accept(ReDebugBundle.term("Settings saved. Restart the target application to apply Agent changes."));
         return true;

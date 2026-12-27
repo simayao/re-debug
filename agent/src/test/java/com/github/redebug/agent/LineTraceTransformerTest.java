@@ -10,6 +10,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class LineTraceTransformerTest {
     @Test
+    void missingHttpHelperLeavesApplicationBytecodeUntouched() throws Exception {
+        ClassLoader isolated = new ClassLoader(getClass().getClassLoader()) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.equals("com.github.redebug.agent.HttpTracePropagation")) throw new ClassNotFoundException(name);
+                return super.loadClass(name, resolve);
+            }
+        };
+        assertNull(tryTransform(isolated));
+    }
+
+    @Test
     void recorderFailuresPreserveResultsExceptionsAndOperandStacks() throws Exception {
         FixtureLoader loader = new FixtureLoader();
         Class<?> failingRecorder = loader.define("com.github.redebug.agent.Recorder", failingRecorder());
@@ -48,6 +59,12 @@ final class LineTraceTransformerTest {
     }
 
     private byte[] transformed(ClassLoader loader) throws Exception {
+        byte[] result = tryTransform(loader);
+        assertNotNull(result);
+        return result;
+    }
+
+    private byte[] tryTransform(ClassLoader loader) throws Exception {
         byte[] source;
         try (InputStream input = getClass().getResourceAsStream("/fixture/FailureIsolationFixture.class")) {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -56,10 +73,8 @@ final class LineTraceTransformerTest {
             while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
             source = output.toByteArray();
         }
-        byte[] result = new LineTraceTransformer(AgentConfig.parse("include64=Zml4dHVyZQ"))
+        return new LineTraceTransformer(AgentConfig.parse("include64=Zml4dHVyZQ"))
             .transform(loader, "fixture/FailureIsolationFixture", null, null, source);
-        assertNotNull(result);
-        return result;
     }
 
     private static byte[] failingRecorder() {

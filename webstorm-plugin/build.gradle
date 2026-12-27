@@ -1,0 +1,32 @@
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+
+plugins {
+    id 'java'
+    id 'org.jetbrains.intellij' version '1.17.1'
+}
+
+dependencies {
+    implementation 'com.google.code.gson:gson:2.11.0'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+intellij {
+    // Built against the IC platform: the plugin only depends on com.intellij.modules.platform,
+    // and the resulting ZIP installs into WebStorm. The 1.x gradle plugin has no WS type.
+    version = providers.gradleProperty('platformVersion').get()
+    type = 'IC'
+    updateSinceUntilBuild = false
+}
+
+patchPluginXml {
+    sinceBuild = '231'
+}
+
+sourceSets.main.java.srcDir rootProject.file('shared/src/main/java')

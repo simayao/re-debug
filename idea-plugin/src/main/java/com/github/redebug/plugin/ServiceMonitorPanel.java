@@ -15,6 +15,7 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
     private final Services model = new Services();
     private final JTable table = new JTable(model);
     private final JLabel summary = ReDebugBundle.label("Discover running applications to monitor their recorders.");
+    private final JLabel authHelp = new JLabel();
     private final JTextArea results = new JTextArea(3, 30);
     private final JCheckBox autoRefresh = ReDebugBundle.checkBox("Refresh service status every 5 seconds", true);
     private final Timer timer = new Timer(5000, event -> refresh(false));
@@ -49,6 +50,8 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
         heading.add(actions);
         JPanel options = ReDebugUi.row(); options.add(autoRefresh);
         heading.add(options);
+        heading.add(authHelp);
+        authHelp.setVisible(false);
         summary.setBorder(BorderFactory.createEmptyBorder(0, 6, 4, 6));
         heading.add(summary); add(heading, BorderLayout.NORTH);
         table.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
@@ -116,6 +119,10 @@ final class ServiceMonitorPanel extends JPanel implements AutoCloseable {
                     boolean completed = services.stream().anyMatch(service -> !service.lastRecording().isEmpty()
                         && model.rows.stream().filter(old -> old.endpoint().instance().equals(service.endpoint().instance()))
                             .noneMatch(old -> old.lastRecording().equals(service.lastRecording())));
+                    authHelp.setVisible(services.stream().anyMatch(s -> s.detail() != null && s.detail().contains("Agent token mismatch")));
+                    authHelp.setText(ReDebugBundle.language() == ReDebugBundle.Language.CHINESE
+                        ? "<html>Agent 令牌不匹配。共享目录只能查看录制。请在启动应用的项目中控制，或从当前项目重启应用。</html>"
+                        : "<html>Agent token mismatch. Control from the launching project or restart the application here. Shared recordings are read-only.</html>");
                     model.rows = services; model.fireTableDataChanged(); table.clearSelection();
                     for (int row = 0; row < services.size(); row++) if (selection.contains(services.get(row).endpoint().instance())) {
                         int viewRow = table.convertRowIndexToView(row); table.addRowSelectionInterval(viewRow, viewRow);

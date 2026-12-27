@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.github.redebug</id>
     <name>ReDebug</name>
-    <vendor email="yaoshengjie431@gmail.com">ReDebug</vendor>
+    <vendor>ReDebug</vendor>
 
     <description><![CDATA[
       Records a Spring MVC request with line snapshots and frozen variables. Browse offline history in IDEA's native Debug tool window with read-only Frames and Variables, or explicitly resend HTTP requests through separate online actions.
@@ -17,6 +17,8 @@
         <codeInsight.lineMarkerProvider language="JAVA" implementationClass="com.github.redebug.plugin.ControllerRequestLineMarker"/>
         <projectService serviceImplementation="com.github.redebug.plugin.RecorderSettings"/>
         <projectService serviceImplementation="com.github.redebug.plugin.CodexDebugService"/>
+        <projectService serviceImplementation="com.github.redebug.plugin.ScenarioNavigator"/>
+        <projectService serviceImplementation="com.github.redebug.plugin.ScenarioGatewayService"/>
         <toolWindow id="ReDebug"
                     anchor="right"
                     icon="/icons/redebugToolWindow.svg"

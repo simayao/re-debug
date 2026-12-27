@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise continuous recording with concurrent HTTP requests against a real Spring Boot JVM."""
+import argparse
 import base64
 import concurrent.futures
 import json
@@ -31,6 +32,9 @@ def request(url, method="GET", headers=None, body=None):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--default-policy", action="store_true", help="verify saturation skips only recording")
+    args = parser.parse_args()
     version = next(line.split("=", 1)[1].strip() for line in (ROOT / "gradle.properties").read_text().splitlines()
                    if line.startswith("pluginVersion="))
     app_version = ET.parse(ROOT / "sample-app/pom.xml").getroot().find("{http://maven.apache.org/POM/4.0.0}version").text
@@ -45,9 +49,11 @@ def main():
     encode = lambda value: base64.urlsafe_b64encode(value.encode()).decode().rstrip("=")
     options = (f"output64={encode(str(output))};include64={encode('com.github.redebug.sample')};"
                f"port=0;token={TOKEN};maxConcurrentRecordings=4")
+    if not args.default_policy:
+        options += ";admissionPolicy=wait"
     java = str(Path(os.environ["JAVA_HOME"]) / "bin/java") if "JAVA_HOME" in os.environ else "java"
     log = (output / "application.log").open("w")
-    process = subprocess.Popen([java, f"-javaagent:{agent}={options}", "-jar", str(app), f"--server.port={port}"],
+    process = subprocess.Popen([java, f"-javaagent:{agent}={options}", "-jar", str(app), f"--server.port={port}", "--server.address=127.0.0.1"],
                                stdout=log, stderr=subprocess.STDOUT)
     stop_poll = threading.Event()
     poller = None
@@ -95,12 +101,20 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
             list(pool.map(send, range(16)))
             list(pool.map(send, range(16, 40)))
-        await_value(lambda: status()["completedRecordings"] == 40 and status()["inFlight"] == 0)
-        assert 1 < peak[0] <= 4, f"Expected real overlap within capacity: peak={peak[0]}"
+        await_value(lambda: status()["inFlight"] == 0)
+        stats = status()
+        completed, skipped = stats["completedRecordings"], stats["skippedAdmissions"]
+        assert completed + skipped == 40 and completed > 0, stats
+        assert stats["timedOutAdmissions"] == 0 and stats["waitingAdmissions"] == 0
+        if args.default_policy:
+            assert stats["admissionPolicy"].lower() == "skip" and skipped > 0, stats
+        else:
+            assert completed == 40 and peak[0] > 1
+        assert peak[0] <= 4
         assert request(control + "/stop", "POST", headers)[0] == 200
         assert status()["state"] == "idle"
         send(999)
-        assert len(list(output.glob("*/recording.json"))) == 40
+        assert len(list(output.glob("*/recording.json"))) == completed
         seen = set()
         for manifest_path in output.glob("*/recording.json"):
             directory = manifest_path.parent
@@ -116,10 +130,10 @@ def main():
             assert len(starts) * 2 == len(calls)
             snapshots = (directory / "snapshots.jsonl").read_text()
             assert set(map(int, re.findall(r"/continuous-(\d+)", snapshots))) == {index}
-        assert seen == set(range(40))
+        assert len(seen) == completed and seen <= set(range(40))
         assert status()["failedRecordings"] == 0
         assert status()["interruptedAdmissions"] == 0
-        print(f"PASS: 40/40 requests recorded in two waves, peak in-flight={peak[0]}, isolated snapshots, stop verified.")
+        print(f"PASS: 40 HTTP successes, {completed} recorded, {skipped} skipped in two waves, peak in-flight={peak[0]}, isolated snapshots, stop verified.")
         print("Evidence:", output)
     finally:
         stop_poll.set()

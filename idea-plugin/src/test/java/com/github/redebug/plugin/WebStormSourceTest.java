@@ -15,8 +15,8 @@ public class WebStormSourceTest {
 
     @Test public void resolvesVitePathsInAnIndependentMonorepo() throws Exception {
         Path root = folder.getRoot().toPath().toRealPath();
-        Path first = component(root, "packages/als9-cre");
-        Path second = component(root, "packages/als9-aps");
+        Path first = component(root, "packages/example-orders");
+        Path second = component(root, "packages/example-invoices");
         component(root, "node_modules/dependency");
 
         assertEquals(List.of(first), WebStormSource.resolve(root,
@@ -24,6 +24,19 @@ public class WebStormSourceTest {
         assertEquals(List.of(second, first), WebStormSource.resolve(root,
             "http://localhost:5173/src/views/查询.vue?t=9"));
         assertEquals(List.of(), WebStormSource.resolve(root, "../src/views/查询.vue"));
+    }
+
+    @Test public void resolvesOnlyExactRootFilesWithoutEscapingProject() throws Exception {
+        Path root = folder.newFolder().toPath().toRealPath();
+        Files.writeString(Files.createDirectory(root.resolve("src")).resolve("Register.vue"), "nested");
+        String url = "http://localhost/Register.vue?t=1";
+        assertEquals(List.of(), WebStormSource.resolve(root, url));
+        Path file = Files.writeString(root.resolve("Register.vue"), "root");
+        assertEquals(List.of(file), WebStormSource.resolve(root, url));
+        assertEquals(List.of(), WebStormSource.resolve(root, "/absent/Register.vue"));
+        Files.createSymbolicLink(root.resolve("Other.vue"),folder.newFile().toPath());
+        assertEquals(List.of(), WebStormSource.resolve(root, "/Other.vue"));
+        assertEquals(List.of(), WebStormSource.resolve(root, "/%2e%2e/Register.vue"));
     }
 
     @Test public void passesMappedCoordinatesAndTheFullPathToTheLauncher() throws Exception {

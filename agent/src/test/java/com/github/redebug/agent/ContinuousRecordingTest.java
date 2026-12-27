@@ -17,7 +17,7 @@ class ContinuousRecordingTest {
         assertEquals(0, Recorder.inFlight());
         Recorder.initialize(AgentConfig.parse("output64=" + Base64.getUrlEncoder().withoutPadding()
             .encodeToString(output.toString().getBytes(StandardCharsets.UTF_8))
-            + ";maxConcurrentRecordings=" + capacity));
+            + ";admissionPolicy=wait;maxConcurrentRecordings=" + capacity));
     }
 
     @Test void capturesOverlappingRequestsAndAsyncChildrenWithoutMixingValuesAndDrainsOnStop() throws Exception {

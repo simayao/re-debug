@@ -10,3 +10,7 @@ redebug-recordings/
 sample-app/target/
 sample-app/20[0-9][0-9]*/
 scripts/__pycache__/
+
+# Local installation bundles and JVM crash reports
+/installers/
+hs_err_pid*.log

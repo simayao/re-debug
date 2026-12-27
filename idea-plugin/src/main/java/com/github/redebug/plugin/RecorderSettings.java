@@ -99,7 +99,7 @@ public final class RecorderSettings implements PersistentStateComponent<Recorder
         public long asyncWaitMillis = 30_000L;
         public int maxAsyncTasks = 1024;
         public int maxConcurrentRecordings = 64;
-        public String admissionPolicy = "wait";
+        public String admissionPolicy = "skip";
         public long admissionWaitMillis = 5000;
         public long maxBufferedBytes = 512L * 1024 * 1024;
         public long minFreeDiskBytes = 256L * 1024 * 1024;

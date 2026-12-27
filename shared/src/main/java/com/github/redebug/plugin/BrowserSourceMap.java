@@ -10,18 +10,18 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
-final class BrowserSourceMap {
-    record Location(Path file, long line, long column) {}
+public final class BrowserSourceMap {
+    public record Location(Path file, long line, long column) {}
     private record Position(int source, long line, long column) {}
 
     private static final String BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     private static final long MAX_MAP_BYTES = 16 * 1024 * 1024;
     private final Map<Path, Optional<JsonObject>> maps = new HashMap<>();
 
-    Optional<Location> resolve(Path root, String url, long line, long column) {
+    public Optional<Location> resolve(Path root, String url, long line, long column) {
         if (line < 0 || column < 0) return Optional.empty();
         try {
-            String path = BrowserSourceResolver.scriptPath(url);
+            String path = FrontendSources.scriptPath(url);
             if (!path.matches("(?is).+\\.(?:m?js|cjs|tsx?)")) return Optional.empty();
             Path relative = Path.of(path.replaceFirst("^/+", ""));
             for (Path segment : relative) {
@@ -43,7 +43,7 @@ final class BrowserSourceMap {
                 String base = document.has("sourceRoot") ? document.get("sourceRoot").getAsString() : "";
                 if (source.contains("://") || base.contains("://")) return Optional.empty();
                 Path candidate = map.getParent().resolve(base).resolve(source).normalize();
-                Path file = WebStormSource.inside(root, candidate);
+                Path file = FrontendSources.inside(root, candidate);
                 return file == null ? Optional.empty() : Optional.of(new Location(file, position.line, position.column));
             }
         } catch (IOException | RuntimeException invalid) {

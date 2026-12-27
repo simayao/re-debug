@@ -22,11 +22,22 @@ final class TraceInsightsPanel extends JPanel implements AutoCloseable {
     private Consumer<CallNode> navigate = call -> {};
     private long version;
     private RequestTrace trace;
+    private final JList<ScenarioSql.Entry> sql = new JList<>();
+    private final JLabel sqlStatus = new JLabel();
 
     TraceInsightsPanel(Consumer<CallNode> select) {
         super(new BorderLayout());
         ReDebugBundle.tab(tabs, "Slowest calls", list(slow, select));
         ReDebugBundle.tab(tabs, "Exception paths", list(failed, select));
+        var jdbc = new JPanel(new BorderLayout());
+        jdbc.add(sqlStatus, BorderLayout.NORTH);
+        jdbc.add(new JScrollPane(sql), BorderLayout.CENTER);
+        sql.addListSelectionListener(e -> {
+            if (e.getValueIsAdjusting() || trace == null || sql.getSelectedValue() == null) return;
+            var call = trace.calls.get(sql.getSelectedValue().callId());
+            if (call != null) select.accept(call);
+        });
+        tabs.addTab("JDBC", jdbc);
         ReDebugUi.readOnly(comparison); comparison.setLineWrap(true); comparison.setWrapStyleWord(true);
         ReDebugBundle.text(failuresOnly, "Increased failures only");
         ReDebugBundle.accessible(methodFilter, "Method filter");
@@ -110,7 +121,16 @@ final class TraceInsightsPanel extends JPanel implements AutoCloseable {
         this.trace = trace;
         long token = ++version;
         slow.clear(); failed.clear();
+        sql.setListData(new ScenarioSql.Entry[0]);
+        sqlStatus.setText("");
         if (trace == null) return;
+        java.util.concurrent.CompletableFuture.supplyAsync(() -> ScenarioSql.read(trace.directory))
+            .thenAccept(result -> SwingUtilities.invokeLater(() -> {
+                if (version != token) return;
+                sqlStatus.setText(result.statements().size() + " JDBC events · offset from start · # groups identical SQL"
+                    + (result.partial() ? " · partial" : ""));
+                sql.setListData(result.statements().toArray(ScenarioSql.Entry[]::new));
+            }));
         java.util.concurrent.CompletableFuture.supplyAsync(() -> List.of(RecordingAnalysis.slowest(trace), RecordingAnalysis.failures(trace)))
             .thenAccept(result -> SwingUtilities.invokeLater(() -> {
                 if (version != token) return;

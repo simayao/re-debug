@@ -100,8 +100,8 @@ are not covered.
 
 Calls, snapshots and interactions share one `maxEvents` count. Events are frozen into
 JSON during capture; their UTF-8 bytes and LF terminators are charged against the byte
-budget. Calls are charged twice for the compatibility `trace.jsonl` copy, while both
-files reuse the same encoded strings. Once exhausted, entry and line guards skip
+budget. Each call is stored and charged once in `calls.jsonl`.
+Legacy v1 readers continue to use `trace.jsonl`. Once exhausted, entry and line guards skip
 argument/local arrays; already-open calls may lack an end event in a marked truncated
 recording. Async task settlement continues independently of capture exhaustion.
 

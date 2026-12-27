@@ -131,13 +131,10 @@ final class RecordingLibraryPanel extends JPanel implements AutoCloseable {
             && traceId.equals(candidate.metadata.getProperty("httpTrace.traceId"))).toList();
     }
 
-    Path browserRecording(String recordingId, String requestId) {
-        List<Path> matches = allRecordings.stream()
-            .filter(summary -> !recordingId.isEmpty()
-                ? recordingId.equals(summary.metadata.getProperty("recording.id"))
-                : !requestId.isEmpty() && requestId.equals(summary.metadata.getProperty("debug.request.id")))
-            .map(summary -> summary.directory).limit(2).toList();
-        return matches.size() == 1 ? matches.get(0) : null;
+    void resolveForNavigation(Path root, String recordingId, String requestId,
+                              Consumer<RecordingLink> resolved, Consumer<String> failed) {
+        // A cached hit can become ambiguous while the library is hidden.
+        refresh(root, false, () -> resolved.accept(RecordingLink.resolve(allRecordings, recordingId, requestId)), failed);
     }
 
     RecordingSummary selected() { return recordingList.getSelectedValue(); }
@@ -171,6 +168,10 @@ final class RecordingLibraryPanel extends JPanel implements AutoCloseable {
     void search(String query) { search.setText(query); }
 
     void refresh(Path directory, boolean selectNew) {
+        refresh(directory, selectNew, null, errors);
+    }
+
+    private void refresh(Path directory, boolean selectNew, Runnable onReady, Consumer<String> failed) {
         if (closed) return;
         long version = ++refreshVersion;
         if (refreshTask != null) refreshTask.cancel(true);
@@ -178,7 +179,10 @@ final class RecordingLibraryPanel extends JPanel implements AutoCloseable {
         refreshTask = new SwingWorker<>() {
             @Override protected RecordingSummaryCache.Scan doInBackground() throws Exception { return summaryCache.scan(directory); }
             @Override protected void done() {
-                if (closed || isCancelled() || version != refreshVersion) return;
+                if (closed || isCancelled() || version != refreshVersion) {
+                    if (onReady != null) failed.accept("Navigation superseded");
+                    return;
+                }
                 refreshTask = null;
                 try {
                     var scan = get();
@@ -190,19 +194,24 @@ final class RecordingLibraryPanel extends JPanel implements AutoCloseable {
                             .orElse(scan.recordings().isEmpty() ? null : scan.recordings().get(0));
                         search.setText("");
                     }
+                    boolean changed = !allRecordings.equals(scan.recordings());
                     allRecordings = scan.recordings();
                     unreadableRecordings = scan.failures();
                     ReDebugBundle.text(unreadable, "Unreadable recordings: %s", unreadableRecordings.size());
                     unreadable.setVisible(!unreadableRecordings.isEmpty());
-                    searchTimer.stop();
-                    filterRecordings(preferred);
+                    if (changed || onReady == null) {
+                        searchTimer.stop();
+                        filterRecordings(preferred);
+                    }
                     refreshed.run();
                     status.accept(ReDebugBundle.term("%s recording(s)", recordings.size()));
                 } catch (Exception failure) {
                     Throwable cause = failure.getCause() == null ? failure : failure.getCause();
-                    if (!(cause instanceof InterruptedException) && !(cause instanceof java.util.concurrent.CancellationException))
-                        errors.accept(cause.getMessage() == null ? cause.toString() : cause.getMessage());
+                    if (onReady != null || !(cause instanceof InterruptedException || cause instanceof java.util.concurrent.CancellationException))
+                        failed.accept(cause.getMessage() == null ? cause.toString() : cause.getMessage());
+                    return;
                 }
+                if (onReady != null) onReady.run();
             }
         };
         refreshTask.execute();

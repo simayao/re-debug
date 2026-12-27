@@ -23,20 +23,6 @@ public final class HttpTracePropagation {
     public static void connect(URLConnection connection) throws IOException { prepare(connection); connection.connect(); }
     public static int getResponseCode(HttpURLConnection connection) throws IOException { prepare(connection); return connection.getResponseCode(); }
 
-    /** Keep OSF's URI, body publisher, timeout and operation-context headers on the original builder. */
-    public static void jdkRequestBuilder(Object builder) {
-        String trace = Recorder.outgoingTraceparent();
-        if (trace == null || builder == null) return;
-        try {
-            Class<?> builderType = Class.forName("java.net.http.HttpRequest$Builder");
-            Object request = builderType.getMethod("build").invoke(builder);
-            Object headers = Class.forName("java.net.http.HttpRequest").getMethod("headers").invoke(request);
-            Optional<?> existing = (Optional<?>) Class.forName("java.net.http.HttpHeaders")
-                .getMethod("firstValue", String.class).invoke(headers, "traceparent");
-            if (!existing.isPresent()) builderType.getMethod("header", String.class, String.class)
-                .invoke(builder, "traceparent", trace);
-        } catch (Throwable ignored) { /* Unsupported OSF versions retain their original behavior. */ }
-    }
 
     /** Invoked immediately before Spring's framework-owned request executes. */
     @SuppressWarnings("unchecked")

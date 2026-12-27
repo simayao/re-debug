@@ -1,12 +1,28 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>ReDebug</title>
-<label>IDEA connection <input id="connection" type="password" autocomplete="off"></label>
+<style>
+:root{color-scheme:light dark;font:13px system-ui;--line:color-mix(in srgb,currentColor 18%,transparent)}
+body{margin:0} header,nav,section{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px;border-bottom:1px solid var(--line)}
+button,input{font:inherit;border:1px solid var(--line);padding:5px;border-radius:5px}
+button{cursor:pointer}#start{background:#136b55;color:white}#status{margin:0}
+main{display:grid;grid-template-columns:3fr 2fr;height:65vh}
+article,pre{overflow:auto;margin:0}pre{padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;border-left:1px solid var(--line)}
+table{border-collapse:collapse;width:100%;text-align:left}td,th{padding:6px;border-bottom:1px solid var(--line);max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+th{position:sticky;top:0;background:Canvas}tbody tr{cursor:pointer}tr:hover,tr[aria-selected=true]{background:color-mix(in srgb,#15997a 20%,transparent)}
+.bad{color:#dc583f}
+</style>
+<header><strong>ReDebug</strong><label>IDEA <input id="connection" type="password" autocomplete="off"></label>
 <button id="authorize">Enable page clicks</button>
-<label><input id="frontendStacks" type="checkbox"> Record fetch / XHR call stacks</label>
-<button id="start">Start</button>
-<button id="reload">Start and reload</button>
-<button id="stop">Stop</button>
-<button id="sync">Sync to IDEA</button>
-<p id="status" role="status"></p>
-
+<label><input id="frontendStacks" type="checkbox">Fetch / XHR stacks</label><label><input type="checkbox" id="state">App state flags (experimental)</label></header>
+<nav><button id="start">Start</button><button id="reload">Start and reload</button>
+<button id="stop">Stop</button><button id="sync">Sync to IDEA</button>
+<button id="export">Export JSON</button><button id="discard">Discard</button>
+<p id="status" role="status"></p></nav>
+<section><input id="filter" placeholder="Filter method or path" aria-label="Filter requests">
+<label><input type="checkbox" id="errors">Failures only</label>
+<label><input type="checkbox" id="business">Check JSON success=false or code ≠</label>
+<input id="successCode" value="000000" size="6" aria-label="Successful business code">
+<span id="count"></span></section>
+<main><article><table><thead><tr><th>Event</th><th>Path</th><th>Status</th><th>ms</th><th>Java ID</th></tr></thead><tbody id="events"></tbody></table></article>
+<pre id="detail">Select an event to inspect timing and stack.</pre></main>

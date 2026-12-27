@@ -91,7 +91,8 @@ public class RecordingOptimizationTest {
 
     @Test public void resourceSettingsRoundTripThroughUiAndAgentOptions() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            RecorderSettings.Data settings = new RecorderSettings.Data(); settings.admissionPolicy = "skip";
+            RecorderSettings.Data settings = new RecorderSettings.Data();
+            assertEquals("skip", settings.admissionPolicy);
             settings.retentionCount = 100; settings.lineSnapshotInterval = 10; settings.excludeMethods = "*#toString";
             RecordingLimitsPanel panel = new RecordingLimitsPanel(); panel.load(settings);
             RecorderSettings.Data saved = new RecorderSettings.Data(); panel.apply(panel.values(), saved);

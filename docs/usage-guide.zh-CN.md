@@ -173,11 +173,11 @@ http://localhost:9090/api/orders?id=100
 
 ### 录制限额与后台保存
 
-`maxEvents` 是方法事件、快照和交互事件的合计上限。`maxRecordingBytes` 限制发布目录中文件内容的总字节数；兼容的 `calls.jsonl` 和 `trace.jsonl` 两份文件都计入预算。事件按实际 UTF-8 字节计费，超限后停止采集，记录中保留 `maxEvents` 或 `maxRecordingBytes` 原因，已开始调用可能缺少结束事件。
+`maxEvents` 是方法事件、快照和交互事件的合计上限。`maxRecordingBytes` 限制发布目录中文件内容的总字节数；调用事件只写入 `calls.jsonl` 并计费一次。事件按实际 UTF-8 字节计费，超限后停止采集，记录中保留 `maxEvents` 或 `maxRecordingBytes` 原因，已开始调用可能缺少结束事件。
 
 请求体的有效上限为 `min(maxBodyBytes, maxRecordingBytes / 4)`，另外保留 256 KiB 用于元数据和异常摘要。URL 最多 4096 字符，方法最多 64 字符，请求头使用 8192 的字符及编码开销预算，并限制头名称/值数量。异常文件保存有界摘要和最多 64 个堆栈帧，交互最多 100 个字段、每项最多 4096 字符。截断请求 URL、请求头或请求体后，插件会拒绝回放，避免发送不完整请求。
 
-保存由单个后台线程执行，队列最多等待一份记录；`writing` 状态下不能开始另一份录制。队列满或磁盘写入失败会进入 `failed`，不会把半成品作为成功记录。正常退出时最多等待后台保存 5 秒；强制终止 JVM 或文件系统长时间无响应时，仍可能留下隐藏临时目录。字节限额不是 JVM 堆占用的精确上限，性能基线尚待测量。
+保存由单个后台线程执行，连续模式下排队写入的记录也占用并发名额。满额默认跳过录制，可选等待。队列满或磁盘写入失败会进入 `failed`，不会把半成品作为成功记录。正常退出时最多等待后台保存 5 秒；强制终止 JVM 或文件系统长时间无响应时，仍可能留下隐藏临时目录。字节限额不是 JVM 堆占用的精确上限，性能基线尚待测量。
 
 ### 4.5 Control port
 
@@ -438,7 +438,7 @@ redebug-recordings/
     metadata.properties
     request-headers.properties
     request-body.bin
-    trace.jsonl
+    calls.jsonl
     failure.txt
 ```
 
@@ -476,7 +476,7 @@ v2 清单保存格式版本、请求响应摘要和截断状态。调用事件�
 request.body.truncated=true
 ```
 
-### trace.jsonl
+### calls.jsonl（旧版 v1 为 trace.jsonl）
 
 JSON Lines 格式，每一行是独立方法事件。它适合：
 

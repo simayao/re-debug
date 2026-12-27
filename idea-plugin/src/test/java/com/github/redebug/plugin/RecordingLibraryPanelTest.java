@@ -38,6 +38,32 @@ public class RecordingLibraryPanelTest {
             SwingUtilities.invokeAndWait(() -> assertEquals(3, refreshed.get()));
         } finally { if (panel[0] != null) SwingUtilities.invokeAndWait(panel[0]::close); }
     }
+    @Test public void navigationRechecksDuplicatesAndRecoveryWithoutManualRefresh() throws Exception {
+        Path root = temporary.newFolder().toPath();
+        Path first = recording(root, "one");
+        Files.writeString(first.resolve("recording.json"), "{\"id\":\"same\"}");
+        var panel = new java.util.concurrent.atomic.AtomicReference<RecordingLibraryPanel>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new RecordingLibraryPanel(
+            () -> {}, ignored -> {}, error -> fail(error), () -> {})));
+        try {
+            assertEquals(first, lookup(panel.get(), root).directory());
+            Path duplicate = recording(root, "two");
+            Files.copy(first.resolve("recording.json"), duplicate.resolve("recording.json"));
+            assertEquals(RecordingLink.State.AMBIGUOUS, lookup(panel.get(), root).state());
+            Files.delete(duplicate.resolve("recording.json"));
+            assertEquals(first, lookup(panel.get(), root).directory());
+            Files.writeString(first.resolve("recording.json"), "{\"id\":\"other\"}");
+            assertEquals(RecordingLink.State.PENDING, lookup(panel.get(), root).state());
+        } finally { SwingUtilities.invokeAndWait(panel.get()::close); }
+    }
+
+    private static RecordingLink lookup(RecordingLibraryPanel panel, Path root) throws Exception {
+        var result = new java.util.concurrent.CompletableFuture<RecordingLink>();
+        SwingUtilities.invokeAndWait(() -> panel.resolveForNavigation(root, "same", "",
+            result::complete, message -> result.completeExceptionally(new AssertionError(message))));
+        return result.get(5, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
     private static Path recording(Path root, String name) throws Exception {
         Path path = Files.createDirectory(root.resolve(name));
         Files.writeString(path.resolve("metadata.properties"), "request.method=GET\nrequest.url=http://localhost/" + name + "\n");

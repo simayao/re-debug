@@ -30,6 +30,23 @@ class RecordingRetentionTest {
         assertFalse(Files.exists(old)); assertTrue(Files.exists(pinned)); assertTrue(Files.exists(unknown));
         assertTrue(Files.exists(current)); assertTrue(Files.exists(temp));
     }
+    @Test void backgroundPassProtectsLastPublicationEvenIfItStartedEarlier() throws Exception {
+        AgentConfig settings = config("retentionCount=1");
+        Path old = recording("20000101");
+        Path first = root.resolve("20000103-000000-000-abcdef12");
+        Path last = root.resolve("20000102-000000-000-abcdef12");
+        for (Path destination : new Path[]{first, last}) {
+            Path temp = Files.createTempDirectory(root, ".pending");
+            Files.write(temp.resolve("recording.json"), new byte[10]);
+            RecordingRetention.publish(settings, temp, destination);
+        }
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while ((Files.exists(first) || Files.exists(old)) && System.nanoTime() < deadline) Thread.sleep(10);
+        assertFalse(Files.exists(first));
+        assertFalse(Files.exists(old));
+        assertTrue(Files.isRegularFile(last.resolve("recording.json")));
+    }
+
     @Test void appliesAgeAndByteLimits() throws Exception {
         Path old = recording("20000101"), newer = recording("20000102");
         RecordingRetention.clean(config("retentionBytes=10"), null);

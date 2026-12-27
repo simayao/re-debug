@@ -27,7 +27,12 @@ final class BrowserSourceResolver {
             if (project.isDisposed() || DumbService.isDumb(project)) continue;
             for (VirtualFile file : FilenameIndex.getVirtualFilesByName(name, GlobalSearchScope.projectScope(project))) {
                 int score = matchingSegments(path, file.getPath());
-                if (score < 2 || score < best) continue;
+                if (score < best) continue;
+                if (score < 2) {
+                    if (!path.replaceFirst("^/+", "").equals(name) || name.startsWith(".")
+                        || file.is(com.intellij.openapi.vfs.VFileProperty.SYMLINK)
+                        || file.getParent() == null || !file.getParent().getPath().equals(project.getBasePath())) continue;
+                }
                 if (score > best) matches.clear();
                 best = score;
                 matches.add(new Location(project, file, evidence));
@@ -41,32 +46,8 @@ final class BrowserSourceResolver {
         return path.toLowerCase(java.util.Locale.ROOT).endsWith(".vue") ? path : "";
     }
 
-    static String scriptPath(String source) {
-        String path = source.replace('\\', '/').split("[?#]", 2)[0];
-        int scheme = path.indexOf("://");
-        if (scheme >= 0) {
-            int slash = path.indexOf('/', scheme + 3);
-            if (slash < 0) return "";
-            path = path.substring(slash);
-        }
-        try {
-            path = java.net.URLDecoder.decode(path.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException invalid) {
-            return "";
-        }
-        if (path.startsWith("/@fs/")) path = path.substring(4);
-        return path;
-    }
-
+    static String scriptPath(String source) { return FrontendSources.scriptPath(source); }
     static int matchingSegments(String source, String destination) {
-        String[] expected = source.split("/");
-        String[] actual = destination.split("/");
-        int matched = 0;
-        while (matched < Math.min(expected.length, actual.length)
-            && !expected[expected.length - 1 - matched].isEmpty()
-            && expected[expected.length - 1 - matched].equals(actual[actual.length - 1 - matched])) {
-            matched++;
-        }
-        return matched;
+        return FrontendSources.matchingSegments(source, destination);
     }
 }

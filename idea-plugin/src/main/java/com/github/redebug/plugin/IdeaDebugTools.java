@@ -18,6 +18,7 @@ import java.util.concurrent.*;
 
 final class IdeaDebugTools implements CodexMcpServer.Backend {
     private final Project project;
+    private final ScenarioQueries scenarios = new ScenarioQueries();
     private final IdeaRecordingTools recordings = new IdeaRecordingTools();
     private final IdeaApplicationTools applications;
     private final Semaphore pauseWaiter = new Semaphore(1);
@@ -50,6 +51,10 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
         add(tools, "idea_agent_arm", "Record the next matching HTTP request with the Agent.", "instance:string,method:string,path:string,requestId?:string");
         add(tools, "idea_agent_install_probe", "Install a bounded dynamic snapshot probe. line=-1 captures method events. Requires an application launched with the ReDebug Agent.", "instance:string,class:string,method:string,line:integer,hits:integer,seconds:integer");
         add(tools, "idea_agent_clear_probe", "Clear the selected Agent snapshot probe.", "instance:string");
+        add(tools, "redebug_session_status", "Latest Chrome selection in this project, without credentials.", "");
+        add(tools, "redebug_scenario_list", "Read the latest 50 browser scenario summaries without URLs.", "");
+        add(tools, "redebug_fullstack_trace", "Link requests to recording directory IDs for idea_recording_summary. Use nextOffset for subsequent pages.", "scenario:string,offset?:integer");
+        add(tools, "idea_recording_sql", "Read bounded JDBC event offsets and grouping IDs without SQL text or parameters.", "recording:string");
         add(tools, "idea_recording_list", "Find local recordings by exact service, HTTP method, URL path, status, or debug request ID. Returns up to 50 newest matches.", "service?:string,method?:string,path?:string,status?:integer,requestId?:string");
         add(tools, "idea_recording_summary", "Read captured failures and slow calls for one recording, with last captured snapshot IDs.", "recording:string");
         add(tools, "idea_recording_snapshot", "Read one recorded snapshot by ID, including recorded source location and bounded variable previews.", "recording:string,snapshot:string");
@@ -104,6 +109,11 @@ final class IdeaDebugTools implements CodexMcpServer.Backend {
         }
         if (name.equals("idea_debug_rules")) return rules.list();
         if (name.equals("idea_debug_remove_rule")) return rules.remove(text(args, "rule"));
+        if (name.equals("redebug_session_status")) return ScenarioGatewayService.getInstance(project).session.latest();
+        if (name.startsWith("redebug_")) {
+            var settings = RecorderSettings.getInstance(project);
+            return scenarios.query(edt(settings::outputDirectoryPath), name, args);
+        }
         if (name.startsWith("idea_recording_")) {
             var settings = RecorderSettings.getInstance(project);
             return recordings.call(edt(settings::outputDirectoryPath), name, args);

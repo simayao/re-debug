@@ -161,7 +161,7 @@ final class AgentControlClient {
         if (response.statusCode() == 404 && "cancel-request".equals(action)) return "";
         if (response.statusCode() >= 400) {
             if (response.statusCode() == 403) throw new IOException("Agent token mismatch at " + endpoint()
-                + ". Select the correct process or restart the target with this project's settings.");
+                + ". Control this Agent from the project that launched it, or restart the application from this project. Sharing a recording directory does not grant control.");
             throw new IOException("Agent returned HTTP " + response.statusCode() + ": " + response.body());
         }
         if (!settings.selectedAgentInstance.isEmpty()) {

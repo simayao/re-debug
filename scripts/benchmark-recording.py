@@ -87,7 +87,7 @@ def run(mode, round_number, args, output, agent, app):
     if mode != "baseline":
         encode = lambda value: base64.urlsafe_b64encode(str(value).encode()).decode().rstrip("=")
         options = (f"output64={encode(recordings)};include64={encode('com.github.redebug.sample')};"
-                   f"port=0;token={TOKEN};maxConcurrentRecordings={args.workers};minFreeDiskBytes=0")
+                   f"port=0;token={TOKEN};maxConcurrentRecordings={args.workers};admissionPolicy=wait;minFreeDiskBytes=0")
         if mode == "methods":
             options += ";captureMode=methods"
         if mode == "sampled":

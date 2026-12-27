@@ -7,4 +7,4 @@ pluginManagement {
 }
 
 rootProject.name = 're-debug'
-include 'agent', 'idea-plugin', 'standalone', 'standalone:core'
+include 'agent', 'idea-plugin', 'webstorm-plugin', 'standalone', 'standalone:core'

@@ -37,6 +37,8 @@ public final class Recorder {
     private enum Mode { OFF, NEXT, CONTINUOUS }
     private static Mode mode = Mode.OFF;
     private static long generation;
+    // Slots reserved before servlet callbacks and replay I/O, guarded by Recorder.class.
+    private static int preparing;
     private static final java.util.concurrent.ConcurrentMap<String, Recording> IN_FLIGHT =
         new java.util.concurrent.ConcurrentHashMap<String, Recording>();
     private static final AtomicLong completedRecordings = new AtomicLong();
@@ -89,7 +91,7 @@ public final class Recorder {
     }
 
     static synchronized boolean armNext(RequestFilter filter) {
-        if (mode != Mode.OFF || !IN_FLIGHT.isEmpty() || !lastError.isEmpty()) return false;
+        if (mode != Mode.OFF || inFlight() != 0 || !lastError.isEmpty()) return false;
         mode = Mode.NEXT;
         generation++;
         requestFilter = filter;
@@ -100,7 +102,7 @@ public final class Recorder {
 
     static synchronized boolean armReplay(Path source) {
         if (source == null || !Files.isRegularFile(source.resolve("interactions.jsonl"))) return false;
-        if (mode != Mode.OFF || !IN_FLIGHT.isEmpty() || !lastError.isEmpty()) return false;
+        if (mode != Mode.OFF || inFlight() != 0 || !lastError.isEmpty()) return false;
         mode = Mode.NEXT;
         generation++;
         requestFilter = RequestFilter.ANY;
@@ -110,7 +112,7 @@ public final class Recorder {
     }
 
     static synchronized boolean startContinuous(RequestFilter filter) {
-        if (mode != Mode.OFF || !IN_FLIGHT.isEmpty()) return false;
+        if (mode != Mode.OFF || inFlight() != 0) return false;
         requestFilter = filter;
         replaySource = null;
         lastError = "";
@@ -138,6 +140,7 @@ public final class Recorder {
 
     static synchronized String status() {
         if (mode == Mode.CONTINUOUS) return "continuous";
+        if (preparing != 0) return "recording";
         if (mode == Mode.NEXT) return "armed";
         for (Recording recording : IN_FLIGHT.values())
             if (recording.state == State.RECORDING) return "recording";
@@ -195,16 +198,13 @@ public final class Recorder {
     }
 
     static String lastRecording() { return lastRecording; }
-    static int inFlight() { return IN_FLIGHT.size(); }
+    static synchronized int inFlight() { return preparing + IN_FLIGHT.size(); }
     static long completedRecordings() { return completedRecordings.get(); }
     static long failedRecordings() { return failedRecordings.get(); }
     static long interruptedAdmissions() { return interruptedAdmissions.get(); }
 
-    public static synchronized RequestScope beginRequest(Object request) {
-        if (mode == Mode.OFF || ACTIVE.get() != null || !requestFilter.matches(request)) return RequestScope.ignored();
-        if (!awaitCapacity()) return RequestScope.ignored();
-        int bodyLimit = (int) Math.min(config.maxBodyBytes, config.maxRecordingBytes / 4);
-        return begin(RequestCapture.wrap(request, bodyLimit));
+    public static RequestScope beginRequest(Object request) {
+        return acquire(request, null);
     }
 
     private static boolean awaitCapacity() {
@@ -213,7 +213,7 @@ public final class Recorder {
         boolean waiting = false;
         try {
             while (generation == expectedGeneration && mode == Mode.CONTINUOUS
-                    && IN_FLIGHT.size() >= config.maxConcurrentRecordings) {
+                    && inFlight() >= config.maxConcurrentRecordings) {
                 if (config.admissionPolicy == AgentConfig.AdmissionPolicy.SKIP) {
                     skippedAdmissions.incrementAndGet();
                     return false;
@@ -237,24 +237,56 @@ public final class Recorder {
         } finally { if (waiting) waitingAdmissions.decrementAndGet(); }
     }
 
-    public static synchronized RequestScope begin(RequestCapture request) {
-        if (mode == Mode.OFF || ACTIVE.get() != null || !awaitCapacity()) return RequestScope.ignored();
-        Path source = replaySource;
-        replaySource = null;
-        // Reserve request buffers/metadata before accepting a recording. Encoded events reserve separately.
-        long baseBytes = 2L * Math.min(config.maxBodyBytes, config.maxRecordingBytes / 4) + 512L * 1024;
-        if (!reserve(baseBytes, config)) {
-            skippedAdmissions.incrementAndGet();
-            stopForResource("maxBufferedBytes: recording buffer budget exhausted");
-            return RequestScope.ignored();
+    public static RequestScope begin(RequestCapture request) {
+        return acquire(null, request);
+    }
+
+    private static RequestScope acquire(Object raw, RequestCapture capture) {
+        final long expected;
+        final RequestFilter filter;
+        synchronized (Recorder.class) {
+            if (mode == Mode.OFF || ACTIVE.get() != null) return RequestScope.ignored();
+            expected = generation;
+            filter = requestFilter;
+        }
+        if (capture == null && !filter.matches(raw)) return RequestScope.ignored();
+
+        final AgentConfig settings;
+        final Path source;
+        final int bodyLimit;
+        final long baseBytes;
+        synchronized (Recorder.class) {
+            if (generation != expected || !awaitCapacity()) return RequestScope.ignored();
+            settings = config;
+            bodyLimit = (int) Math.min(settings.maxBodyBytes, settings.maxRecordingBytes / 4);
+            baseBytes = 2L * bodyLimit + 512L * 1024;
+            if (!reserve(baseBytes, settings)) {
+                skippedAdmissions.incrementAndGet();
+                stopForResource("maxBufferedBytes: recording buffer budget exhausted");
+                return RequestScope.ignored();
+            }
+            preparing++;
+            source = replaySource;
+            replaySource = null;
+            if (mode == Mode.NEXT) mode = Mode.OFF;
         }
         Recording recording;
         try {
-            recording = new Recording(request, config, ReplayValues.load(source));
+            if (capture == null) capture = RequestCapture.wrap(raw, bodyLimit);
+            recording = new Recording(capture, settings, ReplayValues.load(source));
             recording.bufferedBytes = baseBytes;
-        } catch (Throwable failure) { bufferedBytes.addAndGet(-baseBytes); throw failure; }
-        if (mode == Mode.NEXT) mode = Mode.OFF;
-        IN_FLIGHT.put(recording.id, recording);
+        } catch (Throwable failure) {
+            synchronized (Recorder.class) {
+                preparing--;
+                bufferedBytes.addAndGet(-baseBytes);
+                Recorder.class.notifyAll();
+            }
+            throw failure;
+        }
+        synchronized (Recorder.class) {
+            preparing--;
+            IN_FLIGHT.put(recording.id, recording);
+        }
         ACTIVE.set(recording);
         return new RequestScope(recording);
     }
@@ -290,7 +322,7 @@ public final class Recorder {
     }
 
     public static MethodScope methodEnter(String className, String methodName, String descriptor) {
-        return methodEnter(className, methodName, descriptor, null, new Object[0]);
+        return methodEnter(className, methodName, descriptor, null, null);
     }
 
     public static MethodScope methodEnter(String className, String methodName, String descriptor,
@@ -475,8 +507,6 @@ public final class Recorder {
         try {
             Path published = RecordingWriter.write(recording);
             lastRecording = published.toString();
-            try { RecordingRetention.clean(recording.config, published); }
-            catch (IOException cleanup) { System.err.println("[ReDebug] Retention cleanup failed: " + cleanup.getMessage()); }
             releasePayload(recording);
             completedRecordings.incrementAndGet();
             releaseSlot(recording);
@@ -713,15 +743,14 @@ public final class Recorder {
             return config.maxRecordingBytes - Math.min(config.maxBodyBytes, config.maxRecordingBytes / 4) - 256 * 1024;
         }
 
-        boolean admit(String json, int copies) {
+        boolean admit(String json) {
             if (!canCapture()) return false;
-            long bytes = (json.getBytes(StandardCharsets.UTF_8).length + 1L) * copies;
+            long bytes = json.getBytes(StandardCharsets.UTF_8).length + 1L;
             if (bytes > eventByteLimit() - encodedBytes) {
                 budgetExhausted = true;
                 truncate("maxRecordingBytes");
                 return false;
             }
-            // Strings are retained once even when written to both legacy and v2 files.
             long retained = json.length() * 2L + 64;
             if (!reserve(retained, config)) {
                 budgetExhausted = true;
@@ -774,18 +803,22 @@ public final class Recorder {
             callStack.addLast(callId);
             String event = RecordingWriter.toJson(TraceEvent.enter(callId, now - startedNanos, currentDepth,
                 callId, parentCallId, className, methodName, descriptor, stack(config)));
-            if (!admit(event, 2)) { callStack.removeLast(); return null; }
+            if (!admit(event)) { callStack.removeLast(); return null; }
             events.add(event);
             MethodScope scope = new MethodScope(this, now, currentDepth, callId, parentCallId,
                 className, methodName, descriptor);
-            List<String> names = new ArrayList<String>();
-            List<Object> values = new ArrayList<Object>();
-            if (receiver != null) { names.add("this"); values.add(receiver); }
-            if (arguments != null) for (int i = 0; i < arguments.length; i++) {
-                names.add("arg" + i);
-                values.add(arguments[i]);
+            if (!config.captureLines || !canCapture() || !SnapshotProbe.mayMatch(className, methodName, -1)) return scope;
+            int offset = receiver == null ? 0 : 1;
+            int count = arguments == null ? 0 : arguments.length;
+            String[] names = new String[offset + count];
+            Object[] values = offset == 0 ? arguments : new Object[offset + count];
+            if (receiver != null) {
+                names[0] = "this";
+                values[0] = receiver;
+                if (count > 0) System.arraycopy(arguments, 0, values, offset, count);
             }
-            if (config.captureLines) snapshot(scope, -1, names.toArray(new String[names.size()]), values.toArray());
+            for (int i = 0; i < count; i++) names[offset + i] = "arg" + i;
+            writeSnapshot(scope, -1, names, values);
             return scope;
         }
 
@@ -799,7 +832,7 @@ public final class Recorder {
             String event = RecordingWriter.toJson(TraceEvent.exit(sequence.incrementAndGet(), now - startedNanos,
                 scope.depth, scope.callId, scope.parentCallId, scope.className, scope.methodName,
                 scope.descriptor, now - scope.startedNanos, returnValue, throwable));
-            if (admit(event, 2)) events.add(event);
+            if (admit(event)) events.add(event);
         }
 
         synchronized void snapshot(MethodScope scope, int line, String[] names, Object[] values) {
@@ -822,7 +855,7 @@ public final class Recorder {
             long snapshotId = sequence.incrementAndGet();
             String event = RecordingWriter.snapshotJson(new SnapshotEvent(snapshotId, scope.callId, line,
                 System.nanoTime() - startedNanos, new ArrayList<Long>(callStacks.get()), names, values));
-            if (admit(event, 1)) {
+            if (admit(event)) {
                 snapshots.add(event);
                 lastSnapshots.set(Long.valueOf(snapshotId));
             }
@@ -859,7 +892,7 @@ public final class Recorder {
             Long snapshot = lastSnapshots.get();
             String event = RecordingWriter.interactionJson(sequence.incrementAndGet(),
                 System.nanoTime() - startedNanos, callId, snapshot == null ? 0L : snapshot.longValue(), kind, fields);
-            if (admit(event, 1)) interactions.add(event);
+            if (admit(event)) interactions.add(event);
         }
 
         void truncate(String reason) {
@@ -1000,7 +1033,6 @@ public final class Recorder {
                 byte[] body = recording.request.body();
                 int bodyLimit = (int) Math.min(recording.config.maxBodyBytes, recording.config.maxRecordingBytes / 4);
                 Files.write(temporary.resolve("request-body.bin"), java.util.Arrays.copyOf(body, Math.min(body.length, bodyLimit)));
-                writeLines(temporary.resolve("trace.jsonl"), recording.events);
                 writeLines(temporary.resolve("calls.jsonl"), recording.events);
                 writeLines(temporary.resolve("snapshots.jsonl"), recording.snapshots);
                 writeLines(temporary.resolve("interactions.jsonl"), recording.interactions);
@@ -1011,11 +1043,7 @@ public final class Recorder {
                     for (Path file : (Iterable<Path>) files::iterator) totalBytes += Files.size(file);
                 }
                 if (totalBytes > recording.config.maxRecordingBytes) throw new IOException("Recording exceeds maxRecordingBytes");
-                try {
-                    return Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException ignored) {
-                    return Files.move(temporary, destination);
-                }
+                return RecordingRetention.publish(recording.config, temporary, destination);
             } catch (IOException | RuntimeException failure) {
                 try (java.util.stream.Stream<Path> files = Files.list(temporary)) {
                     for (Path file : (Iterable<Path>) files::iterator) Files.deleteIfExists(file);

@@ -63,6 +63,11 @@ final class LineTraceTransformer implements ClassFileTransformer {
         if (!enabled || !config.includes(dotted) || !config.projectClasses.accepts(domain)) return null;
         long started = System.nanoTime();
         try {
+            // Rewritten calls are direct invokestatic instructions. Resolve their owners before
+            // publishing bytecode so a missing helper cannot break an unrelated application request.
+            Class.forName("com.github.redebug.agent.HttpTracePropagation", false, loader);
+            Class.forName("com.github.redebug.agent.AsyncContext", false, loader);
+            Class.forName("com.github.redebug.agent.DeterministicTime", false, loader);
             DynamicTarget dynamic = dynamicTarget;
             Map<String, TraceLevel> reducedMethods = new HashMap<>();
             while (true) {
@@ -210,7 +215,7 @@ final class LineTraceTransformer implements ClassFileTransformer {
                 ifZCmp(EQ, inactive);
                 push(owner); push(methodName); push(descriptor);
                 if ((methodAccess & Opcodes.ACC_STATIC) == 0) loadThis(); else visitInsn(Opcodes.ACONST_NULL);
-                loadArgArray();
+                if (captureLines) loadArgArray(); else visitInsn(Opcodes.ACONST_NULL);
                 invokeStatic(RECORDER, ENTER);
                 storeLocal(scopeLocal);
                 mark(inactive);

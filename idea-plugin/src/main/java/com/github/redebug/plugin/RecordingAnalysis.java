@@ -5,6 +5,20 @@ import java.util.*;
 /** Offline analysis uses captured values only; durations are inclusive and can overlap across threads. */
 final class RecordingAnalysis {
     private RecordingAnalysis() {}
+    static OptionalLong selfTime(RequestTrace trace, CallNode call) {
+        if (call.endSequence <= 0 || call.threadId == 0 || call.durationNanos < 0) return OptionalLong.empty();
+        long remaining = call.durationNanos;
+        for (long id : call.children) {
+            var child = trace.calls.get(id);
+            if (child == null || child.threadId == 0) return OptionalLong.empty();
+            if (!call.sameThread(child)) continue;
+            if (child.endSequence <= 0 || child.durationNanos < 0 || remaining < child.durationNanos)
+                return OptionalLong.empty();
+            remaining -= child.durationNanos;
+        }
+        return OptionalLong.of(remaining);
+    }
+
     static List<CallNode> slowest(RequestTrace trace) {
         return trace.calls.values().stream().filter(call -> call.endSequence > 0)
             .sorted(Comparator.comparingLong((CallNode call) -> call.durationNanos).reversed()).limit(100).toList();
@@ -66,8 +80,15 @@ final class RecordingAnalysis {
             Map<String, String> av = variables(left, a), bv = variables(right, b);
             Set<String> names = new LinkedHashSet<>(av.keySet());
             names.addAll(bv.keySet());
+            boolean sourceChanged = sourceChanged(a.first, b.first);
+            if (sourceChanged) details.append(ReDebugBundle.message("recording.sourceChanged")).append('\n');
             boolean variablesChanged = false;
             for (String name : names) {
+                if (sourceChanged) break;
+                if (!av.containsKey(name) || !bv.containsKey(name)) {
+                    details.append("  ").append(name).append(" · ").append(ReDebugBundle.message("not captured")).append('\n');
+                    continue;
+                }
                 String old = av.getOrDefault(name, ReDebugBundle.message("not captured"));
                 String current = bv.getOrDefault(name, ReDebugBundle.message("not captured"));
                 if (!old.equals(current)) {
@@ -75,7 +96,7 @@ final class RecordingAnalysis {
                     details.append("  ").append(name).append(": ").append(old).append(" → ").append(current).append('\n');
                 }
             }
-            if (failureIncrease != 0 || a.count != b.count || a.nanos != b.nanos || variablesChanged) {
+            if (failureIncrease != 0 || a.count != b.count || a.nanos != b.nanos || variablesChanged || sourceChanged) {
                 differences.add(new Difference(method.toString(), failureIncrease, b.count - a.count,
                     b.nanos - a.nanos, details.toString(), b.firstFailure));
             }
@@ -110,6 +131,8 @@ final class RecordingAnalysis {
                 return new FirstChange("recording.callChanged", (left == null ? "∅" : left.label())
                     + " → " + (right == null ? "∅" : right.label()), frames.isEmpty() ? null : frames.get(0).snapshotId);
             }
+            if (sourceChanged(left, right))
+                return new FirstChange("recording.sourceChanged", right.label(), null);
             baselinePositions.put(left.callId, i);
             currentPositions.put(right.callId, i);
             List<FrameSnapshot> previous = baseline.frames.getOrDefault(left.callId, List.of());
@@ -156,6 +179,11 @@ final class RecordingAnalysis {
             priorSequence = call.startSequence;
         }
         return true;
+    }
+
+    private static boolean sourceChanged(CallNode a, CallNode b) {
+        return a != null && b != null && !a.sourceHash.isBlank() && !b.sourceHash.isBlank()
+            && !a.sourceHash.equals(b.sourceHash);
     }
 
     private static Method identity(CallNode call) {

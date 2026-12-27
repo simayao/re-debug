@@ -179,3 +179,5 @@ tasks.named('runPluginVerifier') {
         freeArgs.addAll('-missing-layout-classpath-file', providers.gradleProperty('verifierLayoutClasspath').get())
     }
 }
+
+sourceSets.main.java.srcDir rootProject.file('shared/src/main/java')

@@ -23,7 +23,7 @@ When recording is enabled, the Java agent can capture request headers and bodies
 ## 提交资料
 
 - JetBrains Vendor 档案、Trader 状态与收款资料。
-- 公开支持邮箱已配置为 `yaoshengjie431@gmail.com`。如按开源许可发布，还需填写公开源码地址。
+- 发布前请配置公开支持邮箱。如按开源许可发布，还需填写公开源码地址。
 - 商业发布权及适用于本次发布的 EULA，连同现有开源组件的许可证。
 - JetBrains 确认的 Product Code、付费授权接入和试用测试结果。
 - 正式版 ZIP、核实过的 IDEA 兼容范围、使用示例和以演示数据制作的截图。

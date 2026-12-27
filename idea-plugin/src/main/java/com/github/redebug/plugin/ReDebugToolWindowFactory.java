@@ -48,6 +48,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         private final JComboBox<ReDebugBundle.Language> language = new JComboBox<>(ReDebugBundle.Language.values());
         private final RecorderSettingsPanel settingsPanel;
         private final RecordingLibraryPanel library;
+        private final Runnable unregisterNavigation;
         private ServiceMonitorPanel services;
         private final JButton viewNewRecordings = ReDebugBundle.button("View new recordings");
         private final JLabel status = ReDebugBundle.label("Offline history browser");
@@ -119,18 +120,14 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             library.configureWith(() -> { workspace.setSelectedComponent(configuration); configurationTabs.setSelectedComponent(settingsPanel); });
             ReDebugBundle.tab(workspace, "Online operations", online);
             scenarios = new BrowserScenarioPanel(project, () -> settings.outputDirectoryPath().resolve(".browser-scenarios"),
-                (recordingId, requestId) -> {
-                    Path directory = library.browserRecording(recordingId, requestId);
-                    if (directory == null || !library.revealForNavigation(directory)) {
-                        refresh();
-                        showError(ReDebugBundle.message("browser.history.pending"));
-                        return;
-                    }
-                    workspace.setSelectedIndex(0);
-                    inspector.setSelectedComponent(history);
-                    showSelected();
-                    showRecordingDetails();
-                });
+                (id, requestId) -> openScenario(id, requestId, null));
+            settingsPanel.onDirectoryChanged(() -> {
+                navigationGeneration++;
+                scenarios.directoryChanged();
+                refresh();
+            });
+            unregisterNavigation = ScenarioNavigator.getInstance(project).registerOpenHistory(request ->
+                openScenario(request.recordingId(), request.requestId(), request));
             ReDebugBundle.tab(workspace, "browser.scenarios", scenarios);
             root.add(workspace, BorderLayout.CENTER);
             root.add(createStatusBar(), BorderLayout.SOUTH);
@@ -146,9 +143,68 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
             });
         }
 
+        private void openScenario(String id, String requestId, ScenarioNavigator.OpenBackendRequest request) {
+            retryScenario(id, requestId, request, ++navigationGeneration, 0);
+        }
+
+        private long navigationGeneration;
+        private void retryScenario(String id, String requestId, ScenarioNavigator.OpenBackendRequest request,
+                                   long generation, int attempt) {
+            if (closed || generation != navigationGeneration || request != null && request.result().isDone()) {
+                if (request != null) request.fail("Navigation superseded");
+                return;
+            }
+            try {
+                library.resolveForNavigation(settings.outputDirectoryPath(), id, requestId,
+                    link -> finishScenario(id, requestId, request, generation, attempt, link),
+                    message -> {
+                        if (request != null) request.fail(message);
+                        else if (!closed && generation == navigationGeneration) showError(message);
+                    });
+            } catch (IllegalArgumentException invalid) {
+                if (request != null) request.fail(invalid.getMessage());
+                else showError(invalid.getMessage());
+            }
+        }
+
+        private void finishScenario(String id, String requestId, ScenarioNavigator.OpenBackendRequest request,
+                                    long generation, int attempt, RecordingLink link) {
+            if (closed || generation != navigationGeneration || request != null && request.result().isDone()) {
+                if (request != null) request.fail("Navigation superseded");
+                return;
+            }
+            Path directory = link.directory();
+            if (link.state() == RecordingLink.State.PENDING && attempt < 3) {
+                var timer = new javax.swing.Timer(400 << attempt, e ->
+                    retryScenario(id, requestId, request, generation, attempt + 1));
+                timer.setRepeats(false);
+                timer.start();
+                return;
+            }
+            if (directory == null || !library.revealForNavigation(directory)) {
+                String message = switch (link.state()) {
+                    case CONFLICT -> "Recording ID and request ID disagree";
+                    case AMBIGUOUS -> "Multiple recordings match this request";
+                    default -> ReDebugBundle.message("browser.history.pending");
+                };
+                if (request != null) request.fail(message);
+                else showError(message);
+                return;
+            }
+            workspace.setSelectedIndex(0);
+            inspector.setSelectedComponent(history);
+            showRecordingDetails();
+            showSelected(null, null, false, trace -> {
+                var navigation = request != null ? request : new ScenarioNavigator.OpenBackendRequest(
+                    id, requestId, false, new java.util.concurrent.CompletableFuture<>());
+                ScenarioNavigator.getInstance(project).navigate(navigation, trace, history::jump,
+                    () -> !closed && navigationGeneration == generation && history.session() != null && history.session().index.trace == trace);
+            });
+        }
+
         JPanel component() { return root; }
         HistoryDebugPanel history() { return history; }
-        @Override public void close() { ReDebugBundle.unregister(root); closed = true; scenarios.close(); library.close(); settingsPanel.close(); tasks.forEach(task -> task.cancel(true)); tasks.clear(); clearReplayBreakpoints(); history.close(); graph.close(); insights.close(); if (services != null) services.close(); }
+        @Override public void close() { unregisterNavigation.run(); ReDebugBundle.unregister(root); closed = true; scenarios.close(); library.close(); settingsPanel.close(); tasks.forEach(task -> task.cancel(true)); tasks.clear(); clearReplayBreakpoints(); history.close(); graph.close(); insights.close(); if (services != null) services.close(); }
 
         private JPanel createRecordings() {
             ReDebugUi.readOnly(details); ReDebugUi.readOnly(replayResult);
@@ -441,12 +497,18 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
         private void showSelected(CallNode failure, Long snapshot) { showSelected(failure, snapshot, false); }
 
         private void showSelected(CallNode failure, Long snapshot, boolean openFirstFailure) {
+            showSelected(failure, snapshot, openFirstFailure, trace -> {});
+        }
+
+        private void showSelected(CallNode failure, Long snapshot, boolean openFirstFailure,
+                                  java.util.function.Consumer<RequestTrace> loaded) {
             if (library.selected() == null) showingRecording = false;
             updateRecordingLayout();
             RecordingSummary selected = library.selected();
             if (failure == null && selected == displayedRecording && (selected == null || history.session() != null)) {
                 if (snapshot != null && selected != null) history.jump(snapshot);
                 else if (openFirstFailure && firstFailure != null) history.openFailure(firstFailure);
+                if (selected != null) loaded.accept(history.session().index.trace);
                 return;
             }
             analysisVersion++;
@@ -471,6 +533,7 @@ public final class ReDebugToolWindowFactory implements ToolWindowFactory, DumbAw
                 if (failure != null) history.openFailure(failure);
                 else if (openFirstFailure && firstFailure != null) history.openFailure(firstFailure);
                 if (snapshot != null) history.jump(snapshot);
+                loaded.accept(trace);
             });
         }
 

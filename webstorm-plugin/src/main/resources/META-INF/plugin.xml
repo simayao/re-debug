@@ -1,0 +1,23 @@
+<idea-plugin>
+    <id>com.github.redebug.webstorm</id>
+    <name>ReDebug WebStorm</name>
+    <vendor>ReDebug</vendor>
+
+    <description><![CDATA[
+      Browse the frontend pages and requests recorded in a ReDebug browser scenario
+      (captured by the IDEA plugin), and jump straight from a request to its backend
+      implementation in the IDEA ReDebug panel. Also exposes an MCP server so AI
+      agents can list and run this project's npm scripts (npm run dev:main and
+      friends) as normal WebStorm Run-window processes.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="ReDebug Scenarios"
+                    anchor="bottom"
+                    factoryClass="com.github.redebug.webstorm.ScenarioToolWindowFactory"/>
+        <projectService serviceImplementation="com.github.redebug.webstorm.WsMcpService"/>
+        <configurationType implementation="com.github.redebug.webstorm.NpmScriptRunConfigurationType"/>
+    </extensions>
+</idea-plugin>

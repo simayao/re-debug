@@ -44,6 +44,22 @@ final class IdeaRecordingTools {
         try (var files = Files.list(directory)) {
             if (files.anyMatch(Files::isSymbolicLink)) throw new IOException("Recording contains symbolic links");
         }
+        if (tool.equals("idea_recording_sql")) {
+            ScenarioSql sql = ScenarioSql.read(directory);
+            JsonObject summary = new JsonObject();
+            JsonArray events = new JsonArray();
+            for (var entry : sql.statements().stream().limit(100).toList()) {
+                var event = new JsonObject();
+                event.addProperty("callId", entry.callId());
+                event.addProperty("offsetNanos", entry.offsetNanos());
+                event.addProperty("group", entry.group());
+                event.addProperty("failed", entry.failed());
+                events.add(event);
+            }
+            summary.add("events", events);
+            summary.addProperty("partial", sql.partial() || sql.statements().size() > events.size());
+            return summary;
+        }
         RecordingSummary summary = RecordingSummary.load(directory);
         RequestTrace trace = new RecordingRepository().open(directory);
         JsonObject result = metadata(summary);
@@ -92,6 +108,7 @@ final class IdeaRecordingTools {
         for (CallNode call : calls.stream().limit(10).toList()) {
             JsonObject item = callLocation(call);
             item.addProperty("durationNanos", call.durationNanos);
+            RecordingAnalysis.selfTime(trace, call).ifPresent(value -> item.addProperty("selfNanos", value));
             if (call.failed) item.addProperty("failure", call.failureMessage.substring(0, Math.min(512, call.failureMessage.length())));
             List<FrameSnapshot> frames = trace.frames.getOrDefault(call.callId, List.of());
             if (!frames.isEmpty()) {

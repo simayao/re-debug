@@ -7,6 +7,15 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class BrowserScenarioStackTest {
+    @Test public void selectedEventShowsFullTimeAndUrlEvenWithoutStack() {
+        var event = JsonParser.parseString("""
+            {"type":"navigation","at":123,"url":"http://localhost/very/long/path/Register.vue"}
+            """).getAsJsonObject();
+        String text = BrowserScenarioPanel.details(event);
+        assertTrue(text.contains("1970-01-01T00:00:00.123Z"));
+        assertTrue(text.contains("http://localhost/very/long/path/Register.vue"));
+    }
+
     @Test public void formatsOldFramesAndNamedAsyncFrames() {
         var row = JsonParser.parseString("""
             {"type":"request","stack":[

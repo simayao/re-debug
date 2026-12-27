@@ -1,5 +1,7 @@
 # ReDebug
 
+[安装指南与 Codex 操作说明](docs/INSTALL-CODEX.md) · 执行 `python3 scripts/package-install-kit.py` 生成本地安装目录和整包 ZIP。
+
 ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 Java Agent
 录制某一次 Spring MVC 请求的 HTTP 信息、Java 方法调用轨迹、异常堆栈和耗时，
 并支持在 IDEA 中离线只读调试历史快照，或通过独立的在线入口重新发送该请求。
@@ -10,9 +12,15 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 > ReDebug 提供的是“请求回放 + 方法轨迹录制”，不是 JVM 时间旅行调试。
 > 它不会恢复历史堆内存、数据库、缓存、消息队列或外部服务状态。
 
+[WebStorm 场景调试](docs/webstorm-scenario-plugin.zh-CN.md)
+
+[录制性能实机对照与复测命令](docs/recording-runtime-ab.zh-CN.md)
+
 ## 当前能力
 
 - Claude Code 和 Codex 可通过本地 MCP 启停 IDEA 的 Spring Boot / Java Application 运行配置，并使用原生 Java 调试器设置条件断点、等待暂停、读取和修改变量、单步或安装动态快照探针。见 [AI 调试接入说明](docs/codex-idea-debug.zh-CN.md)。
+
+- WebStorm 插件可在前端项目查看浏览器场景的页面与请求列表，并从任一请求一键跳回 IDEA 中对应的后端接口实现代码行；同时内置 MCP，让 AI Agent 以 WebStorm 运行配置启动/停止 npm 脚本（如 `npm run dev:main`），进程显示在 Run 工具窗口。见 [WebStorm 插件说明](docs/webstorm-scenario-plugin.zh-CN.md)。
 
 - Controller 方法左侧提供 HTTP 调用按钮，可编辑请求直接发送，或通过已运行服务的 Agent 调用并记录；无需 IDEA 启动目标服务。详见[接口直接调用](docs/controller-http-invocation.zh-CN.md)。
 
@@ -27,7 +35,8 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 - 记录应用方法的 `CALL_START`、`CALL_END`、`CALL_THROW` 事件和稳定调用 ID。
 - 按源码行记录当时可见的参数、局部变量和受限对象快照；对象值在采集时冻结，后续修改不会改变历史帧。
 - 在 `History` 中以调用图、历史调用栈、请求级帧时间轴和变量树浏览离线记录。
-- 通过 `Open in IDEA Debugger` 将当前快照打开到 IDEA 原生 Debug 工具窗口，使用原生 Frames、Variables 和源码定位。
+- 通过 `Open in IDEA Debugger
+- ` 将当前快照打开到 IDEA 原生 Debug 工具窗口，使用原生 Frames、Variables 和源码定位。
 - 原生会话的 `History navigation` 页支持快照 ID 跳转、前后浏览、范围与筛选；父栈层显示其最近采集值的来源。
 - 按快照 ID 直接跳转，按整个请求、当前线程或当前调用前后浏览，并按类/方法、源码行筛选。
 - 点击父栈层查看它最近一次已采集的变量，显示来源快照及时间差；跨线程祖先标为异步来源。
@@ -41,7 +50,6 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 - 录制文件采用临时目录写入后原子重命名，避免 IDEA 读取到半成品。
 - 工具窗口提供首次使用引导，可直接跳到采集设置、在线操作或本地录制列表。
 - 可选传播 W3C `traceparent` 并将下游 HTTP 调用关联到上游录制；默认关闭，支持范围和限制见[交付说明](docs/recording-optimization-delivery.zh-CN.md)。
-- 支持 OSF 3.3 HTTP 客户端追踪传播与独立 OSF Servlet 请求采集，详见[OSF 跨服务录制](docs/osf-cross-service.zh-CN.md)。
 
 ## 支持范围
 
@@ -228,7 +236,6 @@ redebug-recordings/<时间戳-id>/
   metadata.properties
   request-headers.properties
   request-body.bin
-  trace.jsonl
   failure.txt
 ```
 
@@ -243,14 +250,13 @@ redebug-recordings/<时间戳-id>/
 | `metadata.properties` | 请求、响应、耗时、事件数量和截断状态 |
 | `request-headers.properties` | Base64 编码后的请求头键值 |
 | `request-body.bin` | 原始请求体字节 |
-| `trace.jsonl` | 每行一个方法轨迹事件 |
 | `failure.txt` | 请求存在未处理异常时的完整异常堆栈 |
 
 `Authorization`、`Proxy-Authorization`、`Cookie` 和 `Set-Cookie` 默认会被
 替换为 `<redacted>`，回放时不会发送这些值。
 
-`metadata.properties`、`request-headers.properties` 和 `trace.jsonl` 当前作为
-回放及旧版插件兼容文件保留；新查看器以 schema v2 文件为准。历史帧是只读记录，
+保留 `metadata.properties` 和 `request-headers.properties` 用于回放。新录制只写
+`calls.jsonl`，旧版 v1 录制仍可通过 `trace.jsonl` 阅读。只识别旧文件名的工具需升级。历史帧是只读记录，
 不会伪造 JVM 挂起状态，也不支持表达式求值、修改变量或继续执行。
 
 ## 回放调试的含义
@@ -355,7 +361,7 @@ redebug-recordings/<时间戳-id>/
 
 在 `Online operations` 选择一个或多个服务，点击“开始连续录制”；停止时点击“停止录制”。停止后正在执行、等待异步任务或排队写盘的录制继续完成。每个匹配请求保存一份独立历史，可在“刷新本地录制”后查看。
 
-`Settings → Capture → 并发录制上限` 默认 64（1–1024），包括采集、异步等待及待写盘的录制；满额时默认最多等待 5000 ms，超时放行业务请求但不录制并计数；可在“录制限制”选择满额跳过或设置 0 无限等待。等待可能增加业务延迟；等待线程被中断会计入状态中的“等待中断”。写盘失败会显示错误并停止接收新录制。新版本需重启目标 JVM 加载更新后的 Agent。
+`Settings → Capture → 并发录制上限` 默认 64（1–1024），包括采集、异步等待及待写盘的录制；满额时默认跳过录制并计数，业务请求继续执行。在“录制限制”中选择等待可提高覆盖率，默认等 5000 ms，0 表示无限等待。等待可能增加业务延迟；等待线程被中断会计入状态中的“等待中断”。写盘失败会显示错误并停止接收新录制。新版本需重启目标 JVM 加载更新后的 Agent。
 
 使用、容量边界和验证证据见[连续录制说明](docs/continuous-recording.zh-CN.md)。
 

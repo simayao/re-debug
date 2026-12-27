@@ -56,6 +56,7 @@ final class IdeaApplicationTools {
         for (var descriptor : processes()) {
             JsonObject item = new JsonObject();
             item.addProperty("process", processId(descriptor));
+            item.addProperty("execution", Long.toString(descriptor.getExecutionId()));
             item.addProperty("name", descriptor.getDisplayName());
             if (descriptor.getProcessHandler() instanceof OSProcessHandler handler) {
                 item.addProperty("pid", handler.getProcess().pid());
@@ -159,8 +160,10 @@ final class IdeaApplicationTools {
             }
         }
         var environment = ExecutionEnvironmentBuilder.create(executor, settings).target(DefaultExecutionTarget.INSTANCE).build();
+        environment.assignNewExecutionId();
         manager.restartRunProfile(environment);
         JsonObject result = describe(settings);
+        result.addProperty("execution", Long.toString(environment.getExecutionId()));
         result.addProperty("state", "start_requested");
         result.addProperty("mode", mode);
         return result;

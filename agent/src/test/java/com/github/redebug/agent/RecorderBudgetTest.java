@@ -69,11 +69,11 @@ final class RecorderBudgetTest {
         assertTrue(size <= 1048576, "artifact bytes: " + size);
         assertTrue(text(path, "snapshots.jsonl").contains("汉"));
         long eventBytes = 0;
-        for (String file : Arrays.asList("calls.jsonl", "trace.jsonl", "snapshots.jsonl", "interactions.jsonl")) {
+        for (String file : Arrays.asList("calls.jsonl", "snapshots.jsonl", "interactions.jsonl")) {
             eventBytes += Files.size(path.resolve(file));
         }
         assertTrue(text(path, "recording.json").contains("\"encodedEventBytes\":" + eventBytes + ","));
-        assertArrayEquals(Files.readAllBytes(path.resolve("calls.jsonl")), Files.readAllBytes(path.resolve("trace.jsonl")));
+        assertFalse(Files.exists(path.resolve("trace.jsonl")));
     }
 
     @Test void interactionPayloadConsumesByteBudget() throws Exception {

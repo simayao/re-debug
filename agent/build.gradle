@@ -55,6 +55,14 @@ tasks.withType(Test).configureEach {
 tasks.register('fatAgentJar', com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar) {
     archiveBaseName = 'redebug-agent'
     archiveClassifier = 'all'
+    // Running applications can still have the previous jar open for lazy class loading.
+    // Unlink before writing so the next build gets a fresh inode on Unix.
+    doFirst {
+        def previous = archiveFile.get().asFile
+        if (previous.exists() && !previous.delete()) {
+            throw new GradleException("Cannot replace the running Agent jar. Stop its JVM and retry.")
+        }
+    }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 
     manifest {
