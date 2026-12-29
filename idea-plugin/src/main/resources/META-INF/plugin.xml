@@ -1,10 +1,17 @@
 <idea-plugin>
     <id>com.github.redebug</id>
     <name>ReDebug</name>
-    <vendor>ReDebug</vendor>
+    <vendor email="yaoshengjie431@gmail.com">ReDebug</vendor>
 
     <description><![CDATA[
-      Records a Spring MVC request with line snapshots and frozen variables. Browse offline history in IDEA's native Debug tool window with read-only Frames and Variables, or explicitly resend HTTP requests through separate online actions.
+      Record Spring MVC requests and inspect captured variables after your application stops.
+      <ul>
+        <li>Record one request or start continuous recording across multiple requests.</li>
+        <li>Explore method calls, exceptions, and line snapshots in the native Debug window.</li>
+        <li>Resend a saved request explicitly to the original or a selected HTTP destination.</li>
+      </ul>
+      Recordings may include headers, bodies, and application values. Use test data and review redaction settings before recording. Resending a request can change application data.
+      <p>All current features are free. Future releases may offer additional paid features.</p>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>

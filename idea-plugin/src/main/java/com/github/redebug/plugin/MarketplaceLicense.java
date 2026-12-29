@@ -95,10 +95,10 @@ final class MarketplaceLicense {
 
   private MarketplaceLicense() {}
 
-  static void requireContinuousRecording() throws IOException {
+  static void requireProFeature() throws IOException {
     String productCode;
     try (var code = MarketplaceLicense.class.getResourceAsStream("marketplace-product-code.txt")) {
-      if (code == null) return;
+      if (code == null) throw new IOException("ReDebug Pro is unavailable in this build.");
       productCode = new String(code.readAllBytes(), StandardCharsets.UTF_8);
     }
 
@@ -110,7 +110,7 @@ final class MarketplaceLicense {
     boolean licensed = stamp != null && (stamp.startsWith(KEY_PREFIX) && isKeyValid(stamp.substring(KEY_PREFIX.length()))
         || stamp.startsWith(STAMP_PREFIX) && isLicenseServerStampValid(stamp.substring(STAMP_PREFIX.length())));
     if (!licensed) {
-      throw new IOException(ReDebugBundle.message("Continuous recording requires a ReDebug Pro license. Open Help | Register to activate a license or trial."));
+      throw new IOException(ReDebugBundle.message("This feature requires a ReDebug Pro license. Open Help | Register to activate a license or trial."));
     }
   }
 

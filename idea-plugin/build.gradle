@@ -54,7 +54,7 @@ patchPluginXml {
             <ul>
               <li>Record a single request, then inspect method calls, exceptions, and captured variables in saved history.</li>
               <li>Open a recorded line in the native debugger or explicitly resend a request.</li>
-              <li>Start continuous recording across requests with ReDebug Pro.</li>
+              <li>Record multiple requests continuously for free.</li>
             </ul>'''
         doLast {
             if (!(marketplace.code ==~ /P[A-Z]{3,14}/)

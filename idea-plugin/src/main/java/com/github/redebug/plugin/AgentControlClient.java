@@ -62,7 +62,6 @@ final class AgentControlClient {
     }
 
     String startContinuous() throws IOException, InterruptedException {
-        MarketplaceLicense.requireContinuousRecording();
         com.google.gson.JsonObject status;
         try { status = com.google.gson.JsonParser.parseString(status()).getAsJsonObject(); }
         catch (RuntimeException invalid) { throw new IOException("Invalid Agent status response", invalid); }

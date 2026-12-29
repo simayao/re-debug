@@ -90,7 +90,7 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 3. 选择：
 
    ```text
-   idea-plugin/build/distributions/idea-plugin-0.6.0-SNAPSHOT.zip
+   idea-plugin/build/distributions/idea-plugin-0.6.0.zip
    ```
 
    请安装 `build/distributions` 下的完整 ZIP。`build/libs` 下的单独 JAR 缺少运行依赖，可能导致 ReDebug 窗口显示 `Nothing to show`，IDE 日志记录 `NoClassDefFoundError`。
@@ -150,8 +150,8 @@ ReDebug 是一个面向 Spring Boot 应用的 IntelliJ IDEA 插件。它通过 J
 ### 构建产物
 
 ```text
-agent/build/libs/redebug-agent-0.6.0-SNAPSHOT-all.jar
-idea-plugin/build/distributions/idea-plugin-0.6.0-SNAPSHOT.zip
+agent/build/libs/redebug-agent-0.6.0-all.jar
+idea-plugin/build/distributions/idea-plugin-0.6.0.zip
 ```
 
 通常只需要安装插件 ZIP。插件包中已经包含 `redebug-agent.jar`，不需要单独
