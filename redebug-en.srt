@@ -1,0 +1,95 @@
+1
+00:00:00,000 --> 00:00:02,900
+A movie ticket order returned HTTP 500.
+
+2
+00:00:02,900 --> 00:00:05,600
+Would you click Buy again?
+
+3
+00:00:05,600 --> 00:00:09,100
+I built ReDebug to investigate failures.
+
+4
+00:00:09,100 --> 00:00:12,800
+It records how a request runs.
+
+5
+00:00:12,800 --> 00:00:16,200
+Here’s a local ticket booking app.
+
+6
+00:00:16,200 --> 00:00:19,400
+Seat F08 costs 68 yuan.
+
+7
+00:00:19,400 --> 00:00:22,800
+I click once. Ticket delivery fails.
+
+8
+00:00:22,800 --> 00:00:26,600
+The browser sent just one order request.
+
+9
+00:00:26,600 --> 00:00:30,100
+The error response triggered this message.
+
+10
+00:00:30,100 --> 00:00:33,300
+But did the database save the order?
+
+11
+00:00:33,300 --> 00:00:37,000
+The server saves the order before sending the ticket.
+
+12
+00:00:37,000 --> 00:00:40,000
+ReDebug recorded that request.
+
+13
+00:00:40,000 --> 00:00:43,600
+The call graph shows saveOrder returned normally.
+
+14
+00:00:43,600 --> 00:00:47,300
+The red node is sendTicket, the next call.
+
+15
+00:00:47,300 --> 00:00:51,000
+In History, I jump to snapshot 30.
+
+16
+00:00:51,000 --> 00:00:54,400
+At the bottom right, rows is already 1.
+
+17
+00:00:54,400 --> 00:00:58,100
+A few steps later, line 36 throws an exception.
+
+18
+00:00:58,100 --> 00:01:01,300
+I simulated a timeout during ticket delivery.
+
+19
+00:01:01,300 --> 00:01:04,600
+Let’s check the order table in MySQL.
+
+20
+00:01:04,600 --> 00:01:07,700
+The order is there.
+
+21
+00:01:07,700 --> 00:01:11,100
+The seat and price match the snapshot.
+
+22
+00:01:11,100 --> 00:01:14,800
+Viewing history sent no new request.
+
+23
+00:01:14,800 --> 00:01:18,500
+Online replay resends it. Take care with writes.
+
+24
+00:01:18,500 --> 00:01:22,667
+With ReDebug, you can trace a failure after it happens.
